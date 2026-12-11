@@ -53,6 +53,10 @@ toolchain = Path('/opt/unixnu-linux')
 clt = toolchain / 'CommandLineTools/usr'
 xct = toolchain / 'XcodeDefault.xctoolchain/usr'
 
+extra_flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
+if _args.triple.startswith('arm64e'):
+    extra_flags = '-fptrauth-function-pointer-type-discrimination ' + extra_flags
+
 env = dict(os.environ)
 env.update(
     PATH=f'{clt}/bin:{toolchain}/bin:{toolchain}/llvm/bin:{os.environ.get("PATH","")}',
@@ -63,7 +67,7 @@ env.update(
     UNIXNU_SDKROOT=str(FAKEROOT), UNIXNU_SDK_VERSION='18.0',
     CROSS_CLANG=str(toolchain / 'llvm/bin/clang'),
     DARWIN_TRIPLE=_args.triple,
-    CROSS_EXTRA_FLAGS='-mllvm -disable-atexit-based-global-dtor-lowering',
+    CROSS_EXTRA_FLAGS=extra_flags,
     CCC_OVERRIDE_OPTIONS='# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global',
     XNU_DARWIN=_args.darwin, XNU_VERSION=_args.xnu_version,
     # The vendor recipes hardcode arm64-apple-ios16.0; the 27 line builds arm64e.
@@ -147,3 +151,5 @@ print('=' * 70)
 print('summary:')
 for libname, lib, status in results:
     print(f'  {libname}: {status}' + (f'  {lib}' if lib else ''))
+if any(status != 'ok' for _, _, status in results):
+    sys.exit(1)

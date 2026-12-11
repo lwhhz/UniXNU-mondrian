@@ -10,7 +10,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LEGACY_REVISION = 'e45fbe30a7879e0b16e26dddb78538f1b00e0bff'
+# The iOS 27 profile pins IOStorageFamily-337.100.1; the framework feed's
+# e45fbe30 is a different line.  Keep this default in step with the profile.
+LEGACY_REVISION = '7edb88fbae296fb7c8ce2f64e115e116e566d51c'
 
 
 def pinned_source(source, revision):

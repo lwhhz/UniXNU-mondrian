@@ -20,8 +20,9 @@ extern "C" kern_return_t psci_smp_start_cpu(int);
 extern "C" void psci_smp_cpu_running(void);
 extern "C" void psci_smp_cpu_off(void) __attribute__((noreturn));
 extern "C" void pong_cpu_startup_finished(IOCPUInterruptController *);
-/* processor.h in the installed kernel SDK omits this declaration. */
+/* processor.h / machine_routines.h in the installed kernel SDK omit these declarations. */
 extern "C" kern_return_t processor_exit_reason(processor_t, processor_reason_t, uint32_t);
+extern "C" void ml_install_interrupt_handler(void *, int, void *, IOInterruptHandler, void *);
 extern "C" {
 volatile uint32_t armcpu_registered, armcpu_gic_ready;
 volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;
@@ -495,17 +496,51 @@ bool ArmCpu::start(IOService *provider)
   if (isBoot) {
     IOLog("ArmCpu: start boot CPU\n");
     if (!prepareGic()) return false;
+    psci_smp_init();
   } else {
     ArmCpu *boot = gCpus[ml_get_boot_cpu_number()];
     if (!boot) return false;
     distributor = boot->distributor;
     redistributors = boot->redistributors;
     dist = boot->dist; redistBase = boot->redistBase; redistSize = boot->redistSize;
+    controller = gController;
     affinity = physical;
   }
   if (!IOCPU::start(provider)) return false;
   cpuName = OSSymbol::withCStringNoCopy("Pong ARM architectural CPU");
   if (!cpuName) return false;
+  setCPUNumber(logicalId);
+  setCPUState(kIOCPUStateUninitalized);
+  if (isBoot) {
+    unsigned cpuCount = ml_get_cpu_count();
+    if (cpuCount == 0 || cpuCount > 8) cpuCount = 8;
+    IOLog("ArmCpu: install interrupt controller for %u CPUs\n", cpuCount);
+    gController = controller = new IOCPUInterruptController;
+    // Pass numCPUs=1 so enabling the boot CPU satisfies enabledCPUs==numCPUs
+    // and registerInterrupt() never deadlocks waiting for secondary cores
+    // before they are booted (IOCPU.cpp blocks when enabledCPUs != numCPUs).
+    if (!controller || controller->initCPUInterruptController(cpuCount, 1) != kIOReturnSuccess)
+      panic("ArmCpu: interrupt controller allocation failed");
+    controller->setName("PongCPUInterruptController");
+    if (!controller->attach(provider)) panic("ArmCpu: interrupt controller attach failed");
+    armcpu_controller_attached = 1;
+    controller->registerCPUInterruptController();
+    armcpu_controller_published = 1;
+    controller->setCPUInterruptProperties(provider);
+    controller->enableCPUInterrupt(this);
+    interruptInstalled = true;
+    if (controller->registerInterrupt(provider, logicalId, this,
+                                      &ArmCpu::dispatch, nullptr) != kIOReturnSuccess)
+      panic("ArmCpu: IRQ handler registration failed for CPU %u", logicalId);
+  } else {
+    if (!controller) panic("ArmCpu: missing interrupt controller for CPU %u", logicalId);
+    controller->setCPUInterruptProperties(provider);
+    if (controller->registerInterrupt(provider, logicalId, this,
+                                      &ArmCpu::dispatch, nullptr) != kIOReturnSuccess)
+      panic("ArmCpu: IRQ handler registration failed for CPU %u", logicalId);
+  }
+  gCpus[logicalId] = this;
+  armcpu_registered++;
   ml_processor_info_t info = {};
   info.cpu_id = this;
   info.phys_id = physical;
@@ -513,22 +548,26 @@ bool ArmCpu::start(IOService *provider)
   info.cluster_id = static_cast<uint32_t>(ml_get_cluster_number(physical));
   info.cluster_type = ml_get_topology_info()->cpus[logicalId].cluster_type;
   perfmon_interrupt_handler_func pmi = nullptr;
+  // On XNU 12377+ (!USE_APPLEARMSMP), ml_processor_register() immediately calls
+  // processor_boot() -> cpu_start() -> initCPU(true) on the boot CPU and
+  // startCPU() -> psci_smp_start_cpu() on secondary CPUs.
   kern_return_t status = ml_processor_register(&info, &machProcessor, &ipi_handler, &pmi);
   if (status != KERN_SUCCESS) {
     IOLog("ArmCpu: CPU %u registration failed %d\n", logicalId, status);
+    gCpus[logicalId] = nullptr;
+    armcpu_registered--;
     return false;
   }
-  setCPUNumber(info.log_id);
-  setCPUState(kIOCPUStateUninitalized);
-  gCpus[logicalId] = this;
-  armcpu_registered++;
   if (!isBoot) {
-    IOLog("ArmCpu: CPU %u MPIDR=%#x registered\n", logicalId, physical);
+    IOLog("ArmCpu: CPU %u MPIDR=%#x registered (state=%u)\n", logicalId, physical, getCPUState());
     registerService();
     return true;
   }
+  if (getCPUState() != kIOCPUStateRunning) {
+    initCPU(true);
+  }
 
-  // Register every processor before waking any of them, as in HackiOS.
+  // Register (and on XNU 12377+, boot) secondary topology CPUs.
   OSIterator *iter = provider->getProvider()->getChildIterator(gIOServicePlane);
   if (iter) {
     IOService *nub;
@@ -548,29 +587,14 @@ bool ArmCpu::start(IOService *provider)
   }
   if (armcpu_registered != ml_get_cpu_count())
     panic("ArmCpu: incomplete CPU registry (%u/%u)", armcpu_registered, ml_get_cpu_count());
-  IOLog("ArmCpu: CPU registered, install interrupt controller\n");
-  gController = controller = new IOCPUInterruptController;
-  if (!controller || controller->initCPUInterruptController(armcpu_registered, armcpu_registered) != kIOReturnSuccess)
-    panic("ArmCpu: interrupt controller allocation failed");
-  controller->setName("PongCPUInterruptController");
-  if (!controller->attach(provider)) panic("ArmCpu: interrupt controller attach failed");
-  armcpu_controller_attached = 1;
-  controller->registerCPUInterruptController();
-  armcpu_controller_published = 1;
-  for (unsigned i=0; i<ml_get_cpu_count(); i++) {
-    ArmCpu *cpu = gCpus[i];
-    cpu->controller = controller;
-    controller->setCPUInterruptProperties(cpu->getProvider());
-    if (controller->registerInterrupt(cpu->getProvider(), i, cpu,
-                                      &ArmCpu::dispatch, nullptr) != kIOReturnSuccess)
-      panic("ArmCpu: IRQ handler registration failed for CPU %u", i);
-  }
-  initCPU(true);
-  psci_smp_init();
   // CPU_ON failure is returned through cpu_start/processor_start; an offline
   // secondary must not prevent the already working boot CPU from continuing.
   for (unsigned i=0; i<ml_get_cpu_count(); i++) {
     if (gCpus[i] == this) continue;
+    if (gCpus[i]->getCPUState() == kIOCPUStateRunning) {
+      IOLog("ArmCpu: CPU %u already running\n", i);
+      continue;
+    }
     status = processor_start(gCpus[i]->machProcessor);
     IOLog("ArmCpu: CPU %u PSCI start %s result=%d\n", i,
         status == KERN_SUCCESS ? "PASS" : "FAIL (offline)", status);
@@ -601,8 +625,15 @@ void ArmCpu::initCPU(bool boot)
   }
   if (!interruptInstalled) {
     // ml_install_interrupt_handler writes the *current* CPU's cpu_data.
-    // Installing secondary handlers from the boot CPU overwrites its handler.
-    controller->enableCPUInterrupt(this);
+    // On secondary cores, install directly instead of calling
+    // controller->enableCPUInterrupt() so enabledCPUs stays equal to numCPUs (1)
+    // and subsequent registerInterrupt() calls on the boot CPU never block.
+    if (logicalId == static_cast<uint32_t>(ml_get_boot_cpu_number()) && controller != nullptr) {
+      controller->enableCPUInterrupt(this);
+    } else {
+      ml_install_interrupt_handler(this, static_cast<int>(logicalId), this,
+                                   &ArmCpu::dispatch, nullptr);
+    }
     interruptInstalled = true;
   }
   enableGic();

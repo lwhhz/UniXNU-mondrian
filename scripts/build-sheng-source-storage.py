@@ -26,6 +26,48 @@ def helper(name, path):
     return module
 
 
+def defer_macho_init(path, symbol):
+    """Move one Mach-O object's C++ initialiser out of __mod_init_func in place.
+
+    Linux llvm-objcopy refuses to edit Mach-O ("option is not supported for
+    MachO"). Deferring the initialiser only needs two edits: rename the section
+    so ld64 does not put it in the kernel's mod_init list, and set N_EXT on the
+    initialiser symbol so SourceStorage.cpp can call it after IOStorageFamily
+    has loaded. The section still holds its one relocated pointer; a section
+    with another name is ordinary data to the linker.
+    """
+    data = bytearray(path.read_bytes())
+    magic, _, _, _, ncmds, _, _ = struct.unpack_from('<IiiIIII', data, 0)
+    if magic != 0xFEEDFACF:
+        raise SystemExit(f'{path}: not a 64-bit Mach-O')
+    renamed = globalized = 0
+    off = 32
+    for _ in range(ncmds):
+        command, length = struct.unpack_from('<II', data, off)
+        if command == 0x19:  # LC_SEGMENT_64
+            nsects, = struct.unpack_from('<I', data, off + 64)
+            for index in range(nsects):
+                at = off + 72 + 80 * index
+                if data[at:at + 16].split(b'\0')[0] == b'__mod_init_func':
+                    data[at:at + 16] = b'__mod_init_off'.ljust(16, b'\0')
+                    renamed += 1
+        elif command == 0x2:  # LC_SYMTAB
+            symoff, nsyms, stroff, _ = struct.unpack_from('<4I', data, off + 8)
+            for index in range(nsyms):
+                entry = symoff + 16 * index
+                strx, kind, _, _, _ = struct.unpack_from('<IBBHQ', data, entry)
+                end = data.index(b'\0', stroff + strx)
+                if data[stroff + strx:end].decode() != symbol:
+                    continue
+                if not kind & 0x01:
+                    data[entry + 4] = kind | 0x01
+                    globalized += 1
+        off += length
+    if renamed != 1 or globalized != 1:
+        raise SystemExit(f'{path}: deferred rename={renamed} globalize={globalized} for {symbol}')
+    path.write_bytes(data)
+
+
 def weak_defaults(source):
     """Zero weak definitions for the weak imports of a diagnostic source.
 
@@ -233,10 +275,12 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
                                check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 output = late
             except subprocess.CalledProcessError as error:
-                # The Linux llvm-objcopy cannot edit Mach-O; keep the object whole and let the
-                # kernel linker place its constructor. Record why the late copy is absent.
+                # The Linux llvm-objcopy cannot edit Mach-O. Do the same edit in place:
+                # the initialiser leaves __mod_init_func (no static-init run) and becomes
+                # global (SourceStorage.cpp calls it after IOStorageFamily loads).
                 (out / (source.stem + '.objcopy.log')).write_text((error.stdout or b'').decode('utf-8', 'replace'))
-                print(f'note source-storage: objcopy cannot edit Mach-O, keeping {output.name}') 
+                defer_macho_init(output, f'__GLOBAL__sub_I_{source.name}')
+                print(f'note source-storage: deferred {source.name} initialiser in place')
         objects.append(output)
         inputs[str(source)] = build.sha(source)
     if latency:

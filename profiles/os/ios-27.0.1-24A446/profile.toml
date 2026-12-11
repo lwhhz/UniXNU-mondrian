@@ -67,6 +67,8 @@
 "certificate-security-mode" = 1
 "effective-security-mode-sep" = 1
 "amfi-only-platform-code" = 1
+"security-mode-change-enable" = 1
+"kernel-ctrr-to-be-enabled" = 0
 
 
 # Identity values of the D94AP device tree (Firmware/all_flash/DeviceTree.d94ap.im4p) that SpringBoard and UIKit read.

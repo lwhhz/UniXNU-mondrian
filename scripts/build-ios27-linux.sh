@@ -244,13 +244,17 @@ if [ -n "${UNIXNU_UEFI:-}" ]; then
 		sha256sum "$ROOT/board.toml" | cut -d' ' -f1
 		git -C "$UNIXNU_UEFI" rev-parse HEAD
 		# P-317: HEAD alone hides an uncommitted header edit; hash the worktree too.
-		git -C "$UNIXNU_UEFI" diff HEAD --binary | sha256sum | cut -d' ' -f1
-		git -C "$UNIXNU_UEFI" submodule status --recursive | awk '{print $1, $2}'
+		# Submodule content is not walked here: the pin list on the next line is
+		# the cheap, complete identity, and recursing into EDK2/openssl on 9p
+		# turns this fingerprint into a multi-minute tree scan.
+		git -C "$UNIXNU_UEFI" diff HEAD --binary --ignore-submodules=all | sha256sum | cut -d' ' -f1
+		git -C "$UNIXNU_UEFI" submodule status | awk '{print $1, $2}'
 		ls -1 "$UNIXNU/patches/uefi" 2>/dev/null || true
 	} | sha256sum | cut -d' ' -f1 )
 	if [ -n "${K60_FORCE_FIRMWARE:-}" ] || [ -z "$FW_FD" ] ||
 		[ ! -f "$FW_KEY" ] || [ "$(cat "$FW_KEY")" != "$fw_key" ]; then
-		python3 ./unixnu build firmware --device "$ROOT" --uefi "$UNIXNU_UEFI" -j "${UNIXNU_JOBS:-$(nproc)}"
+		python3 ./unixnu build firmware --device "$ROOT" --uefi "$UNIXNU_UEFI" \
+			--edk2 "$UNIXNU_UEFI/Mu_Basecore" -j "${UNIXNU_JOBS:-$(nproc)}"
 		mkdir -p "$(dirname "$FW_KEY")"
 		printf '%s\n' "$fw_key" >"$FW_KEY"
 		fw_rebuilt=1

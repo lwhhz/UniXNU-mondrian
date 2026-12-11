@@ -49,7 +49,7 @@ def subtype(path):
 
 
 if not lib.is_file():
-    print(f"firehose: {lib} is absent; nothing to replace")
+    print(f"firehose: {lib} is absent; writing the stub archive")
     if args.check:
         sys.exit(1)
 else:
@@ -74,8 +74,9 @@ clang = os.environ.get("CROSS_CLANG") or "clang"
 subprocess.run([clang, "-target", args.triple, "-std=gnu11", "-Os", "-c", str(src), "-o", str(obj)],
                check=True)
 old = lib.with_suffix(".a.arm64.bak")
-if not old.exists():
+if lib.is_file() and not old.exists():
     lib.replace(old)
+lib.parent.mkdir(parents=True, exist_ok=True)
 subprocess.run(["xcrun", "libtool", "-static", "-o", str(lib), str(obj)], check=True)
 st = subtype(lib)
 print(f"firehose: wrote {lib} ({lib.stat().st_size} bytes) cpusubtype=0x{st:08x}")

@@ -152,7 +152,13 @@ if [ ! -f "$KERNEL_SDKROOT/.xnu-$XNU_VERSION-headers" ]; then
   touch "$KERNEL_SDKROOT/.xnu-$XNU_VERSION-headers"
 fi
 if [ ! -f "$KERNEL_SDKROOT/usr/local/lib/kernel/libfirehose_kernel.a" ]; then
-  bash scripts/build-firehose.sh
+  if command -v xcodebuild >/dev/null 2>&1; then
+    bash scripts/build-firehose.sh
+  else
+    # Linux: libdispatch's Xcode project cannot run; the stub keeps the five
+    # firehose symbols so the kernel links.  Firehose is diagnostic logging.
+    UNIXNU_SDKROOT="$KERNEL_SDKROOT" python3 scripts/build-firehose-stub.py --tree "$ROOT"
+  fi
 fi
 if [ "$(uname -s)" = Linux ]; then
   python3 scripts/linux/prepare-xnu.py libs

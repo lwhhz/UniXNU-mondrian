@@ -7,7 +7,7 @@ ptrauth-string-discriminator.patch
 # rejects the unresolved weak data symbol when the archive joins the kernel link.
 armcpu-sleep-hook.patch
 # The K60 Bluetooth series, carried over from the iOS 16 line (feat/bt-research
-# patches/xnu/0507..0520). The driver source is byte-identical across lines: after
+# patches/xnu/0507..0520). The driver source is byte-identical across lines: afte
 # these patches bsd/dev/qbt_k60.c is the same 2239-line file the iOS 16 0518
 # image was built from. Only the platform hooks were re-anchored -- 0501 six qbt
 # sources in bsd/conf/files, 0502 qbt_k60_start() without a PONG guard, 0509
@@ -71,7 +71,7 @@ armcpu-sleep-hook.patch
 # unless __apple_build_version__ > 5010000, i.e. unless Apple's assembler is
 # the one reading the file. This tree is built by upstream clang, whose
 # integrated assembler rejects those operands: the fileset reference build
-# stops with "invalid operand for instruction" on sha256su0/sha256h and never
+# stops with "invalid operand for instruction" on sha256su0/sha256h and neve
 # writes link.filelist. The v-register form is accepted by both assemblers, so
 # every clang gets V and only non-clang toolchains keep q. Same change as the
 # iOS 16 series carries in zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-k60-v-crypto-syntax.patch;
@@ -261,4 +261,31 @@ armcpu-sleep-hook.patch
 # 0577 is intentionally 463 B: 0543 already installs the stock text console at the
 # same call site, so only video_console.c WC path was missing. Kept as a separate
 # patch because it is a different file and a different decision from 0543.
+# Phase 2 bisect: 0580 is back for variant B (source-storage is the variable now).
 0580-k60-pong-interrupt-map.patch
+# Phase 2 fix (2026-12-11): 0543's screen clear used the raw physical framebuffe
+# address before the console mapped it; on K60 the framebuffer sits outside the
+# boot_args 1:1 window, so the first store data-aborted and no text ever painted.
+# 0582 maps it with ml_io_map first. (0581 skipped the clear only to prove this;
+# do not apply both.)
+0582-k60-console-mapped-clear.patch
+# Diagnostic only (2026-12-11): name the kext/class whose superClassLink is not a
+# mapped kernel address, instead of dying inside the chain walk. Kept out of the
+# shipping series; enable it for a postModLoad investigation.
+#0583-k60-postmodload-link-check.patch
+# Phase 2/3 fix (2026-12-11): when no serial hardware is present, PE_kputc falls
+# back to console_write_unbuffered. consdebug_putc(_unbuffered) then printed every
+# panic character twice (once via console_write_unbuffered, once via PE_kputc).
+0584-k60-consdebug-no-double-putc.patch
+# Phase 3 fix (2026-12-11): upstream LLVM 24 lacks __builtin_load_member_function_pointer,
+# so iig's SimpleMemberFunctionCast fell back to union type-punning without PAC resigning,
+# causing immediate IA-key PAC failure in IOService::_Dispatch. Re-sign via ptrauth_auth_and_resign.
+0585-k60-iig-ptrauth-member-cast.patch
+# Phase 3 fix (2026-12-11): under 8-core SMP, vcputc_options() holds vcputc_lock
+# with IRQs enabled; if another CPU panics and halts that core via SIGPdebug,
+# panic output deadlocks on vcputc_lock. Bypass vcputc_lock/kprintf_lock in debugger.
+0586-k60-vcputc-debugger-lock-bypass.patch
+# Phase 3 fix (2026-12-11): 0543 sets bit 0 of PE_state.video.v_baseAddr, so
+# k60_bootbar() mapped an odd Device address (0xb8000001) and took an alignment
+# fault on vectorized stp q0, q0. Mask & ~3UL and write via volatile uint32_t.
+0587-k60-bootbar-mask-baseaddr.patch

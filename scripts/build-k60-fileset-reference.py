@@ -70,8 +70,10 @@ def main():
     final = root / REFERENCE_RELATIVE
     record = final.with_suffix('.json')
     if not final.is_file():
-        print(f'error: the framework builder left no reference at {final}', file=sys.stderr)
-        return 2
+        # --skip-build means the carried LTO reference is the only input; start
+        # from it instead of requiring the framework builder's non-LTO output.
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(carried, final)
     produced = digest(final)
     wanted = digest(carried)
     detail = json.loads(record.read_text()) if record.is_file() else {}

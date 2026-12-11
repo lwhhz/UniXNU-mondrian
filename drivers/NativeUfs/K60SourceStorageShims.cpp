@@ -22,12 +22,17 @@ void native_ufs_set_zero_copy(int) {}
 volatile uint64_t native_ufs_block_authenticates = 0;
 
 // SourceStorage.cpp asks the linker for the vendor objects' static initialisers
-// by name. Our objects are compiled into the same archive, but Mach-O keeps
-// those initialisers local, so give the runtime an explicit no-op they can bind.
-void k60_sub_io_block() __asm("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
-void k60_sub_io_block() {}
-void k60_sub_native_ufs() __asm("__GLOBAL__sub_I_NativeUfs.cpp");
-void k60_sub_native_ufs() {}
+// by name. The build moves those initialisers out of __mod_init_func and makes
+// them global (scripts/build-sheng-source-storage.py defer_macho_init), so they
+// really run, once, from native_source_storage_start() after IOStorageFamily
+// has loaded. Do not define no-op stand-ins for IOBlockStorageDevice or
+// NativeUfs here: they would bind instead of the real initialisers and leave
+// the metaclass unregistered.
+//
+// NativeRamBlock is different: stage 0 does not build that source (it pulls in
+// the UFS store backends), so its initialiser has no definition to defer. The
+// runtime only reaches it when native-source-storage=1 starts the RAM disk, and
+// that path is not enabled yet; keep a no-op until the RAM block is compiled in.
 void k60_sub_native_ram() __asm("__GLOBAL__sub_I_NativeRamBlock.cpp");
 void k60_sub_native_ram() {}
 }

@@ -19,6 +19,10 @@ URL = f'https://api.github.com/repos/apple-oss-distributions/xnu/contents/iokit/
 # Anonymous GitHub API calls share a small per-address quota that hosted CI runners exhaust (HTTP 403);
 # a token in GITHUB_TOKEN or GH_TOKEN is sent to GitHub hosts only.
 TOKEN = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
+# Local mirrors of the same tag directories, for hosts where the anonymous
+# GitHub API/raw quota is exhausted.  A missing local file falls back to fetch().
+DRIVERKIT_SOURCE = os.environ.get('UNIXNU_DRIVERKIT_SOURCE')
+TRUSTCACHE_SOURCE = os.environ.get('UNIXNU_TRUSTCACHE_SOURCE')
 
 
 RAW_HOST = 'raw.githubusercontent.com'
@@ -57,14 +61,15 @@ def fetch(url):
         return _through_contents_api(url)
 
 
-def restore(entry, destination=DESTINATION, tag=TAG):
+def restore(entry, destination=DESTINATION, tag=TAG, source=None):
     if entry['type'] != 'file' or not entry['name'].endswith('.h'):
         return None
     name = entry.get('relative', entry['name'])
     target = destination / name
     if target.exists():
         return None
-    data = fetch(entry['download_url'])
+    local = Path(source) / name if source else None
+    data = local.read_bytes() if local and local.is_file() else fetch(entry['download_url'])
     digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
     if digest != entry['sha']:
         raise ValueError(f'Git blob hash mismatch: {entry["name"]}')
@@ -74,31 +79,49 @@ def restore(entry, destination=DESTINATION, tag=TAG):
             'sha256': hashlib.sha256(data).hexdigest()}
 
 
+def local_entries(directory):
+    """Entries for a directory we already have, with the git blob ids restore() checks."""
+    result = []
+    for path in sorted(Path(directory).glob('*.h')):
+        data = path.read_bytes()
+        digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+        result.append({'type': 'file', 'name': path.name, 'sha': digest, 'download_url': ''})
+    return result
+
+
+def cached(path, url, local):
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if local and Path(local).is_dir():
+        path.write_text(json.dumps(local_entries(local)))
+    else:
+        path.write_bytes(fetch(url))
+
+
 if __name__ == '__main__':
     if not DESTINATION.is_dir():
         raise SystemExit('Create the local XNU work source before preparing headers')
-    if not CACHE.exists():
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        CACHE.write_bytes(fetch(URL))
+    cached(CACHE, URL, DRIVERKIT_SOURCE)
     entries = json.loads(CACHE.read_text())
     crypto_cache = CACHE.with_name(f'xnu-driverkit-crypto-{TAG.removeprefix("xnu-")}.json')
-    if not crypto_cache.exists():
-        crypto_url = URL.replace('/DriverKit?', '/DriverKit/crypto?')
-        crypto_cache.write_bytes(fetch(crypto_url))
+    crypto_url = URL.replace('/DriverKit?', '/DriverKit/crypto?')
+    crypto_local = Path(DRIVERKIT_SOURCE) / 'crypto' if DRIVERKIT_SOURCE else None
+    cached(crypto_cache, crypto_url, crypto_local)
     for entry in json.loads(crypto_cache.read_text()):
         entry['relative'] = 'crypto/' + entry['name']
         entries.append(entry)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-        restored = [entry for entry in executor.map(restore, entries) if entry]
+        restored = [entry for entry in executor.map(
+            lambda e: restore(e, source=DRIVERKIT_SOURCE), entries) if entry]
         trust_tag = TRUST_TAG
         trust_cache = CACHE.with_name(f'xnu-trustcache-{TRUST_TAG.removeprefix("xnu-")}.json')
-        if not trust_cache.exists():
-            url = ('https://api.github.com/repos/apple-oss-distributions/xnu/'
-                   f'contents/EXTERNAL_HEADERS/TrustCache?ref={trust_tag}')
-            trust_cache.write_bytes(fetch(url))
+        url = ('https://api.github.com/repos/apple-oss-distributions/xnu/'
+               f'contents/EXTERNAL_HEADERS/TrustCache?ref={trust_tag}')
+        cached(trust_cache, url, TRUSTCACHE_SOURCE)
         trust_destination = Path('.cache/xnu-work/EXTERNAL_HEADERS/TrustCache')
         def restore_trust(entry):
-            return restore(entry, trust_destination, trust_tag)
+            return restore(entry, trust_destination, trust_tag, TRUSTCACHE_SOURCE)
         restored.extend(entry for entry in executor.map(
             restore_trust, json.loads(trust_cache.read_text())) if entry)
     previous = Path('.cache/sources/xnu-restored-headers.json')

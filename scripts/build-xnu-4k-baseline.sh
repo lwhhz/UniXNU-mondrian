@@ -447,7 +447,13 @@ if [ "${XNU_NATIVE_RAM_BLOCK:-0}" = 1 ] && [ -n "${PONG_NATIVE_DRIVER_SOURCE:-}"
     --tree "$ROOT" --skip-image-verification
 fi
 if [ ! -f "$KERNEL_SDKROOT/usr/local/lib/kernel/libfirehose_kernel.a" ]; then
-  bash scripts/build-firehose.sh
+  if command -v xcodebuild >/dev/null 2>&1; then
+    bash scripts/build-firehose.sh
+  else
+    # Linux: libdispatch's Xcode project cannot run; the stub keeps the five
+    # firehose symbols so the kernel links.  Firehose is diagnostic logging.
+    UNIXNU_SDKROOT="$KERNEL_SDKROOT" python3 scripts/build-firehose-stub.py --tree "$ROOT"
+  fi
 fi
 # The baseline builds the kernel; `all` also checks the Apple kext export ABI.
 EXTRA_MAKE_ARGS=()
