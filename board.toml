@@ -360,7 +360,7 @@ remove = [
 description = "Redmi K60 (mondrian/SM8475): iOS 27.0.1 (iPhone17,2) bring-up"
 
 [os_overrides."ios-27.0.1-24A446".components]
-# No PongUfs at stage 0; it returns in F3.
+# RamBlock and AppleKeyStoreState are compiled into libShengSourceStorage.a by build-sheng-source-storage.py.
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
 
 [os_overrides."ios-27.0.1-24A446".kernel]
@@ -387,7 +387,7 @@ patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:p
 # build-k60-platform-archives.py drives those same recipes against the tree
 # this build just resolved, so the archives appear where the fileset step
 # looks for them.
-archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "build-firehose-stub.py --tree .", "build-k60-platform-archives.py --tree .", "build-k60-fileset-reference.py --tree . --skip-build", "build-sheng-source-storage.py --tree ."]
+archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "build-firehose-stub.py --tree .", "build-k60-platform-archives.py --tree .", "build-k60-fileset-reference.py --tree . --skip-build", "build-sheng-source-storage.py --tree .", "build-k60-legacy-display-archive.py --tree ."]
 
 [kernel.prelink]
 # Copied from UniXNU-sheng board.toml on 2026-11-23: the profile roots plus the
@@ -446,33 +446,27 @@ driver_records = "DEVELOPMENT_ARM64_BCM2837"
 
 [os_overrides."ios-27.0.1-24A446".payload]
 title = "iOS 27"
-# Stage 0: reach bsd_init before any storage, display or GPU argument exists.
-# `native-source-storage=1` / `native-ufs-root=1` come back with PongUfs in F3.
-# This is cupid's stage-0 list: same 24A446 profile, same arm64e kernel, same
-# debug flags - the combination that reached BSD init on SM8450.
-# serial=3 replaces k60_usblog=2: the 12377 console is the firmware one.
+root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
+trust_cache_sha256 = ["51cbff770e8c7d41d605be2ac90fb487d65034d3008f18207894208d20013881"]
+# Stage U0 (full userland prep): authenticated UFS root (OS + SystemOS union) +
+# packed APFS Data ramdisk + 24A446 Static/System TrustCache + AppleKeyStoreState.
 kernel_args = [
   "-v", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic",
+  "ml-timeout-sched-preemption=0", "sched_preemption_disable_debug_mode=0",
   "use_contiguous_hint=0", "amfi_get_out_of_my_way=1", "k60_fontscale=3",
-  # -enable_kprintf_spam turns kprintf on (a DEVELOPMENT build keeps it off,
-  # P-308).  It is only safe together with 0557: that patch removes the print
-  # inside initialize_screen() that runs before v_rows exists (xNekom c3c89df:
-  # the scroll then writes past the framebuffer and the board hangs) and prints
-  # the same geometry after gc_initialize().  check-kprintf-enabled.py requires
-  # the flag and 0557 to travel together.
-  # 0558 (vcattach text console) is gated on -uketextconsole and 0559 (deferred
-  # video kprintf) on -ukedeferredconsole; without these two the patches are
-  # inert and the console still never switches to text (uke PROGRESS.md:229).
   "-uketextconsole", "-ukedeferredconsole",
-  "-enable_kprintf_spam",
-  # USB CDC console: the same k60_usblog=2 that enumerates on 16.6.1. serial=3
-  # only covers the firmware menu; it does not carry kernel text to the host.
+  "native-source-storage=1", "sheng-aks=1", "sheng-no-lc=1", "owner-dataprotect=1",
+  "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-phase=4",
+  "offline-legacy-register=1", "offline-legacy-validate=1",
+  "offline-legacy-transfer=1", "offline-legacy-retire=1",
+  "sheng-vsync=60", "sheng-fb-half=1",
   "k60_usblog=2", "k60_console_export=1",
 ]
 
 [os_overrides."ios-27.0.1-24A446".payload.adt]
 # T8140 = iPhone 16 Pro Max (iPhone17,2, D94AP): the OS profile's identity.
 chip_id = "8140"
+packed_data_ramdisk = true
 # /chosen/random-seed decides the physmap slide, and a random one kills about
 # one build in three in pmap_map_bd in a way that reads as memory corruption.
 # The reference board table pins 64 bytes of 0x11 and xnu-12377 reads four

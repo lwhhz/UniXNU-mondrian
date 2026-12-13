@@ -209,7 +209,11 @@ else
 		fi
 	fi
 	if [ -z "$payload_done" ]; then
-		python3 ./unixnu build payload --device "$ROOT" --unique-chip-id "$UNIXNU_UNIQUE_CHIP_ID"
+		PAYLOAD_EXTRA=""
+		[ -n "${K60_DATA_RAMDISK:-}" ] && PAYLOAD_EXTRA="$PAYLOAD_EXTRA --data-ramdisk $K60_DATA_RAMDISK"
+		[ -n "${K60_TRUST_CACHE:-}" ] && PAYLOAD_EXTRA="$PAYLOAD_EXTRA --trust-cache $K60_TRUST_CACHE"
+		# shellcheck disable=SC2086
+		python3 ./unixnu build payload --device "$ROOT" --unique-chip-id "$UNIXNU_UNIQUE_CHIP_ID" $PAYLOAD_EXTRA
 		mkdir -p "$(dirname "$ADT_KEY")"
 		printf '%s\n' "$adt_key" >"$ADT_KEY"
 		mark payload

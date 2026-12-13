@@ -69,6 +69,10 @@
 "amfi-only-platform-code" = 1
 "security-mode-change-enable" = 1
 "kernel-ctrr-to-be-enabled" = 0
+# MobileGestalt/FrontBoard read /chosen/display-scale as FBSDisplayMode preferredScale.
+# Missing it produces scale=0 and SpringBoard traps in FBSDisplayMonitor ([displays count] > 0).
+"display-scale" = 3
+"display-rotation" = 0
 
 
 # Identity values of the D94AP device tree (Firmware/all_flash/DeviceTree.d94ap.im4p) that SpringBoard and UIKit read.

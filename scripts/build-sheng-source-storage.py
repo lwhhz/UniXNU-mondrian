@@ -230,7 +230,18 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     flags = ['-DNATIVE_UFS_SOURCE_API=1', '-DNATIVE_VERIFIED_BLOCK=1',
              '-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1', '-DNATIVE_VERIFIED_POLICY_HANDOFF=1']
     # The RAM disk carries the Data seed; like NativeUfs its class registers with the source storage classes.
-    sources = [base, device / 'drivers/NativeUfs/NativeUfs.cpp', device / 'drivers/NativeUfs/PongUfsTransport.cpp', device / 'drivers/NativeUfs/K60SourceStorageShims.cpp',
+    unixnu_env = Path(os.environ['UNIXNU']) if os.environ.get('UNIXNU') else ROOT.parent / 'UniXNU'
+    ram_block_src = next((p for p in (tree / 'drivers/RamBlock/NativeRamBlock.cpp',
+                                      unixnu_env / 'drivers/RamBlock/NativeRamBlock.cpp') if p.is_file()), None)
+    if not ram_block_src:
+        parser.error('NativeRamBlock.cpp not found under tree or UNIXNU')
+    aks_src = next((p for p in (tree / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
+                                unixnu_env / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp') if p.is_file()), None)
+    if not aks_src:
+        parser.error('NativeKeyStoreEvents.cpp not found under tree or UNIXNU')
+    sources = [base, device / 'drivers/NativeUfs/NativeUfs.cpp', device / 'drivers/NativeUfs/PongUfsTransport.cpp',
+               ram_block_src, aks_src,
+               device / 'drivers/NativeUfs/K60SourceStorageShims.cpp',
                device_source('SourceStorage.cpp'), device_source('SourceRootPolicies.cpp'),
                device_source('SourceRootBinding.cpp'), boot_log_defaults,
                device / 'kits/VerifiedRoot/src/verified_root.c',
@@ -248,6 +259,8 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         source_includes = list(includes)
         if source.parent.name == 'NativeUfs':
             source_includes += ['-I', str(device / 'drivers/NativeUfs')]
+        if source.parent.name == 'RamBlock':
+            source_includes += ['-I', str(source.parent)]
         source_flags = list(flags)
         if source.name == 'NativeUfs.cpp':
             # The upstream adapter nests brace initialisers deeper than clang's default
@@ -267,7 +280,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         if result.returncode:
             raise SystemExit(result.stdout[-6000:])
         target.check_object(output.read_bytes(), source.name)
-        if source.name in ('IOBlockStorageDevice.cpp', 'NativeUfs.cpp', 'NativeRamBlock.cpp'):
+        if source.name in ('IOBlockStorageDevice.cpp', 'NativeUfs.cpp', 'PongUfsTransport.cpp', 'NativeRamBlock.cpp'):
             late = output.with_suffix('.late.o')
             try:
                 subprocess.run([objcopy, '--remove-section=__DATA,__mod_init_func',

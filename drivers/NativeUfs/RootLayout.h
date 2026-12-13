@@ -6,6 +6,7 @@ struct RootWindow {
   char name[32];
   uint64_t offset;   // bytes from the start of the userdata partition
   uint64_t size;     // bytes
+  uint32_t flags;    // 1 = read-only block window, 3 = v2 kernel data object
   uint8_t sha256[32];
 };
 
@@ -15,7 +16,7 @@ struct RootLayout {
   uint64_t gptEntriesLba;                 // GPT facts recorded for the persistent store's before/after comparison
   uint32_t gptHeaderCrc, gptEntriesCrc, gptEntryCount;
   uint32_t windows;
-  RootWindow window[4];
+  RootWindow window[8];
   uint32_t manifestStatus;                // 0 ok, 1 no manifest magic, 2 bad version/count, 3 hash, 4 bounds, 5 names, 6 overlap, 7 attributes
   uint32_t magic0, magic1;                // first 8 bytes of the partition's first block
   uint32_t ext4Magic;                     // 16 bits at byte 1080 of the partition (0xef53 on Linux ext4)
@@ -134,10 +135,14 @@ static bool findRootLayout (RootLayout *layout, const char **why)
       printf ("K60ROOT: ignoring k60_root_partition=%s (needs 1..36 printable ASCII characters)\n", requested);
   }
   bool found = false;
+  uint32_t usedCount = 0;
+  uint64_t maxUsedLast = 0;
   for (uint32_t index = 0; index < count; index++) {
     const uint8_t *entry = gScratch + index * 128;
     if (!rootEntryUsed (entry)) continue;
+    ++usedCount;
     uint64_t entryFirst = le64 (entry + 32), entryLast = le64 (entry + 40);
+    if (entryLast > maxUsedLast) maxUsedLast = entryLast;
     if (entryFirst < first || entryLast < entryFirst || entryLast > last) {
       *why = "GPT partition bounds";
       return false;
@@ -148,6 +153,18 @@ static bool findRootLayout (RootLayout *layout, const char **why)
         *why = "GPT partition overlap";
         return false;
       }
+    }
+    char asciiName[kRootPartitionMax + 1] = {};
+    for (unsigned c = 0; c < kRootPartitionMax; ++c) {
+      uint16_t ch = uint16_t (entry[56 + 2 * c]) | (uint16_t (entry[57 + 2 * c]) << 8);
+      if (!ch) break;
+      asciiName[c] = (ch >= 0x20 && ch <= 0x7e) ? static_cast<char> (ch) : '?';
+    }
+    if (!strcmp (asciiName, "userdata") || !strcmp (asciiName, "unixnu")) {
+      uint64_t mib = ((entryLast - entryFirst + 1) * 4096ULL) / (1024ULL * 1024ULL);
+      printf ("K60ROOT: GPT part %s lba=%llu..%llu (%llu MiB)\n",
+              asciiName, (unsigned long long)entryFirst, (unsigned long long)entryLast,
+              (unsigned long long)mib);
     }
     bool match = true;
     unsigned wantedLength = 0;
@@ -171,6 +188,9 @@ static bool findRootLayout (RootLayout *layout, const char **why)
       found = true;
     }
   }
+  printf ("K60ROOT: GPT valid entries=%u used=%u usable=%llu..%llu max_end=%llu\n",
+          count, usedCount, (unsigned long long)first, (unsigned long long)last,
+          (unsigned long long)maxUsedLast);
   if (!found || layout->userdataLast < layout->userdataFirst) {
     *why = "no userdata partition";
     printf ("K60ROOT: no GPT partition named %s; k60_root_partition=<name> selects another one\n", wanted);
@@ -193,7 +213,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
     uint32_t version = le32 (gScratch + 8), n = le32 (gScratch + 12);
     uint64_t imageBytes = le64 (gScratch + 16);
     layout->manifestStatus = 2;
-    if (version == 1 && n && n <= 4) {
+    if ((version == 1 || version == 2) && n && n <= (version == 2 ? 8U : 4U)) {
       SHA256_CTX context;
       uint8_t digest[32];
       SHA256_Init (&context);
@@ -207,13 +227,16 @@ static bool findRootLayout (RootLayout *layout, const char **why)
         for (uint32_t index = 0; index < n && bounds; index++) {
           const uint8_t *entry = gScratch + 24 + 128 * index;
           uint64_t offset = le64 (entry + 32), size = le64 (entry + 40);
-          if ((offset & 4095) || offset < 4096 || (size & 511) || !size || offset >= imageBytes ||
+          uint32_t blkSz = le32 (entry + 48), flags = le32 (entry + 52);
+          bool isWindow = (blkSz == 512 && flags == 1);
+          bool isObject = (version == 2 && blkSz == 4096 && flags == 3);
+          if (!isWindow && !isObject) {
+            layout->manifestStatus = 7; bounds = false; break;
+          }
+          if ((offset & 4095) || offset < 4096 || !size || (isWindow && (size & 511)) || offset >= imageBytes ||
               size > imageBytes - offset || ((size + 4095) & ~4095ULL) > imageBytes - offset) {
             bounds = false;
             break;
-          }
-          if (le32 (entry + 48) != 512 || le32 (entry + 52) != 1) {
-            layout->manifestStatus = 7; bounds = false; break;
           }
           unsigned length = 0;
           while (length < 32 && entry[length] >= 0x20 && entry[length] <= 0x7e) ++length;
@@ -236,6 +259,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
           layout->window[index].name[31] = 0;
           layout->window[index].offset = offset;
           layout->window[index].size = size;
+          layout->window[index].flags = flags;
           memcpy (layout->window[index].sha256, entry + 56, 32);
         }
         if (bounds) {

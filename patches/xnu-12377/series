@@ -289,3 +289,38 @@ armcpu-sleep-hook.patch
 # k60_bootbar() mapped an odd Device address (0xb8000001) and took an alignment
 # fault on vectorized stp q0, q0. Mask & ~3UL and write via volatile uint32_t.
 0587-k60-bootbar-mask-baseaddr.patch
+0588-k60-source-storage-start-hook.patch
+0589-k60-usblog-coherency-and-halt.patch
+0590-k60-pac-fail-and-nested-panic-diag.patch
+# Phase 3 fix (2026-12-12): under HAS_NATIVE_PAC, ml_default_jop_pid() returned 0,
+# causing vm_shared_region_slide_part_v5() and vm_dyld_pager.c to skip pointer signing
+# (signed=0, unsign_auth=350) and triggering immediate EL0 PAC failure in PID 1 launchd/dyld.
+0591-k60-native-pac-default-jop-pid.patch
+# Phase 3 fix (2026-12-12): write launchd disabled.plist disabling com.apple.watchdogd
+# (no AppleARMWatchdogTimer HW node on mondrian) and create /private/var/containers dirs.
+0592-k60-launchd-watchdog-policy.patch
+# Phase 3 diag (2026-12-12): on userspace reboot(), dump live process list, AKS stats,
+# caller PID/name/opt/msg and trap before vfs_unmountall() scrolls the panel.
+0593-k60-reboot-trace.patch
+# Phase 3 perf fix (2026-12-12): map framebuffer VM_WIMG_WCOMB on BCM2837 (0577 used dead
+# defined(PONG) guard so FB was VM_WIMG_IO!) and use zero-read char-cell diff grid for
+# vc_scroll_up(), slashing console boot overhead from ~15 minutes down to seconds.
+0594-k60-fast-wcomb-shadow-console.patch
+# Phase 3 fix (2026-12-12): gate sheng_sigp_recover() on ml_cpu_up_processors so a remote
+# cpu_signal() cannot clear SIGPdisabled on a secondary core between machine_cpu_reinit()
+# and processor_cpu_reinit()'s assert_ml_cpu_signal_is_enabled(false) (cpu_common.c:946).
+0595-k60-fix-sigp-recover-smp-race.patch
+# Phase 3 fix (2026-12-12): restore clean PE_state.video.v_baseAddr (&= ~1UL) and v_display=1
+# in pe_init.c right after kPETextMode init (while __DATA_CONST is still writable), so
+# NativeLegacyDisplay::startHardware() sees the exact aligned GOP PA and primary=true.
+0596-k60-pe-video-clean-for-gop.patch
+# Phase 3 fix (2026-12-13): rate-limit vm_unix.c log_unnest_badness() printf to 2 entries so
+# repeated xpcproxy/daemon shared-region unnests do not flood the framebuffer text console.
+0597-k60-quiet-unnest.patch
+0598-k60-execv-trace.patch
+0599-k60-jobdir-probe.patch
+0600-k60-filedump.patch
+0601-k60-msgsend-probe.patch
+0602-k60-msgsend-attrib.patch
+0603-k60-msgcorr.patch
+0604-k60-msgpend.patch

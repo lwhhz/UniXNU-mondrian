@@ -6,6 +6,8 @@
 // observation-only or bench-only and are deliberately inert here. Keeping them
 // in one small translation unit avoids dragging the whole vendor driver in.
 #include <stdint.h>
+#include <stdbool.h>
+#include <pexpert/pexpert.h>
 
 extern "C" {
 volatile uint64_t boot_log_errors = 0;
@@ -19,20 +21,38 @@ int native_ufs_part_find(const char *, uint32_t *, uint64_t *, uint64_t *) { ret
 int native_ufs_dme_get(uint32_t, uint32_t, uint32_t *) { return -1; }
 void native_ufs_set_spin(uint32_t) {}
 void native_ufs_set_zero_copy(int) {}
-volatile uint64_t native_ufs_block_authenticates = 0;
 
-// SourceStorage.cpp asks the linker for the vendor objects' static initialisers
-// by name. The build moves those initialisers out of __mod_init_func and makes
-// them global (scripts/build-sheng-source-storage.py defer_macho_init), so they
-// really run, once, from native_source_storage_start() after IOStorageFamily
-// has loaded. Do not define no-op stand-ins for IOBlockStorageDevice or
-// NativeUfs here: they would bind instead of the real initialisers and leave
-// the metaclass unregistered.
-//
-// NativeRamBlock is different: stage 0 does not build that source (it pulls in
-// the UFS store backends), so its initialiser has no definition to defer. The
-// runtime only reaches it when native-source-storage=1 starts the RAM disk, and
-// that path is not enabled yet; keep a no-op until the RAM block is compiled in.
-void k60_sub_native_ram() __asm("__GLOBAL__sub_I_NativeRamBlock.cpp");
-void k60_sub_native_ram() {}
+// AppleKeyStoreState (NativeKeyStoreEvents.cpp) runtime gates & counters.
+volatile uint64_t native_aks_open_refused_count = 0;
+volatile uint64_t native_aks_opened_count = 0;
+volatile uint64_t native_aks_call_count = 0;
+volatile uint32_t native_aks_last_selector = 0;
+volatile int32_t native_aks_last_result = 0;
+
+bool native_aks_state_enabled(void) {
+  unsigned enabled = 0;
+  return PE_parse_boot_argn("sheng-aks", &enabled, sizeof(enabled)) && enabled == 1;
+}
+
+uint32_t native_aks_lock_state(void) {
+  uint32_t sls = 0;
+  PE_parse_boot_argn("sheng-aks-sls", &sls, sizeof(sls));
+  return sls;
+}
+
+void native_keyevents_open_refused(void) { native_aks_open_refused_count = native_aks_open_refused_count + 1; }
+void native_aks_opened(void) { native_aks_opened_count = native_aks_opened_count + 1; }
+void native_aks_call(uint32_t selector, int32_t result) {
+  native_aks_call_count = native_aks_call_count + 1;
+  native_aks_last_selector = selector;
+  native_aks_last_result = result;
+}
+
+// Weak defaults for NativeRamBlock persistent UFS overlay hooks (volatile sparse RAM disk mode until wired).
+__attribute__((weak, visibility("hidden"))) unsigned native_ufs_store_mode(void) { return 0; }
+__attribute__((weak, visibility("hidden"))) int native_ufs_store_open(uint64_t, uint64_t *, const char **) { return 0; }
+__attribute__((weak, visibility("hidden"))) int native_ufs_store_read(uint64_t, uint32_t, void *) { return 0; }
+__attribute__((weak, visibility("hidden"))) int native_ufs_store_write(uint64_t, uint32_t, const void *) { return 0; }
+__attribute__((weak, visibility("hidden"))) int native_ufs_store_sync(void) { return 0; }
+__attribute__((weak, visibility("hidden"))) unsigned native_ufs_store_gpt_check(void) { return 0xff; }
 }

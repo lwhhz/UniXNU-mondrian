@@ -313,6 +313,7 @@ public:
   bool prepareForPublish(IOService *provider);
   bool publishWindow(IOService *provider);
   bool verifiedVolumeUuid(char out[37]) const;
+  bool authenticatesVolume(const char *uuid, uint8_t *manifestDigest) const;
   bool start(IOService *provider) override;
   void free() override;
   IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
@@ -568,6 +569,32 @@ bool PongUfsBlock::verifiedVolumeUuid(char out[37]) const {
   return true;
 }
 
+bool PongUfsBlock::authenticatesVolume(const char *uuid, uint8_t *manifestDigest) const {
+  if (!online || !verifierReady || !uuid || strlen(uuid) != 36) return false;
+  char expected[37] = {};
+  if (!verifiedVolumeUuid(expected) || strcmp(expected, uuid) != 0) return false;
+  if (manifestDigest) {
+    SHA384_CTX ctx;
+    SHA384_Init(&ctx);
+    if (verifyHeader) {
+      SHA384_Update(&ctx, verifyHeader, VR_HEADER_BYTES + VR_SIGNATURE_BYTES);
+    } else if (verifier.view.hashes) {
+      const uint8_t *env = verifier.view.hashes - (VR_HEADER_BYTES + VR_SIGNATURE_BYTES);
+      SHA384_Update(&ctx, env, VR_HEADER_BYTES + VR_SIGNATURE_BYTES + verifier.view.block_count * 32);
+    } else {
+      return false;
+    }
+    SHA384_Final(manifestDigest, &ctx);
+  }
+  return true;
+}
+
+extern "C" int native_ufs_block_authenticates(IOService *provider, const char *uuid, uint8_t *digest) {
+  PongUfsBlock *block = OSDynamicCast(PongUfsBlock, provider);
+  if (!block) return -1;
+  return block->authenticatesVolume(uuid, digest) ? 1 : 0;
+}
+
 void PongUfsBlock::releaseVerification() {
   if (verifierReady && vrootLock) {
     PongVrootOps ops;
@@ -597,13 +624,16 @@ bool PongUfsBlock::prepareForPublish(IOService *provider) {
   gRootDiagnostic.stage = "first root read";
   if (hostRead4k(0, window.baseByte / 4096, 1, bounce) != kIOReturnSuccess)
     return transportFailure("first root read");
-  if (memcmp(bounce + window.signatureOffset, window.signature, strlen(window.signature)))
-    return transportFailure("SHNGROOT window signature mismatch");
-  // A GPT window must also carry the protective MBR that the kernel's
-  // partition scan looks for. Checking only the GPT header at +512 publishes a
-  // disk whose first sector is zero and whose 0x55AA is missing.
-  if (window.signatureOffset == 512 && (bounce[510] != 0x55 || bounce[511] != 0xAA))
-    return transportFailure("SHNGROOT window MBR signature missing");
+  const bool rawApfsOs = !strcmp(window.name, "OS") && memcmp(bounce + 32, "NXSB", 4) == 0;
+  if (!rawApfsOs) {
+    if (memcmp(bounce + window.signatureOffset, window.signature, strlen(window.signature)))
+      return transportFailure("SHNGROOT window signature mismatch");
+    // A GPT window must also carry the protective MBR that the kernel's
+    // partition scan looks for. Checking only the GPT header at +512 publishes a
+    // disk whose first sector is zero and whose 0x55AA is missing.
+    if (window.signatureOffset == 512 && (bounce[510] != 0x55 || bounce[511] != 0xAA))
+      return transportFailure("SHNGROOT window MBR signature missing");
+  }
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   // Data keeps the path that predates verified-root; P-152/P-153 apply there.
   if (strcmp(window.name, "Data") && !configureVerification()) {
@@ -977,8 +1007,13 @@ extern "C" bool pong_ufs_transport_start(IOService *provider) {
   // Original prelinked storage metadata must be initialized before allocation.
   OSSharedPtr<const OSSymbol> name(OSSymbol::withCStringNoCopy("IOBlockStorageDevice"), OSNoRetain);
   const OSMetaClass *meta = name ? OSMetaClass::getMetaClassWithName(name.get()) : nullptr;
+#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
+  if (!meta || IOBlockStorageDevice::gMetaClass.getSuperClass() != meta)
+    return transportFailure("source storage metaclass parent mismatch");
+#else
   if (meta != &IOBlockStorageDevice::gMetaClass)
     return transportFailure("original storage metaclass not registered");
+#endif
   if (meta->getClassSize() != sizeof(IOBlockStorageDevice) || meta->getSuperClass() != &IOService::gMetaClass)
     return transportFailure("original storage class/parent ABI mismatch");
   if (!hostBringUp()) return false;
@@ -1003,6 +1038,7 @@ extern "C" bool pong_ufs_transport_start(IOService *provider) {
   for (const auto &item : wanted) {
     bool found = false;
     for (uint32_t index = 0; index < layout.windows; ++index) {
+      if (layout.window[index].flags != 1) continue;
       if (strcmp(layout.window[index].name, item.name)) continue;
       if (gRootWindowCount >= 3) return transportFailure("too many SHNGROOT disks");
       gRootWindows[gRootWindowCount++] = {item.name, item.product, item.signature, item.offset,

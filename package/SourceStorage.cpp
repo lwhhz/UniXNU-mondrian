@@ -14,8 +14,11 @@
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void source_storage_base_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void source_storage_ufs_init(void) __asm__("__GLOBAL__sub_I_NativeUfs.cpp");
+extern "C" void source_storage_transport_init(void) __asm__("__GLOBAL__sub_I_PongUfsTransport.cpp");
 extern "C" void source_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 extern "C" IOService *native_ufs_source_create(void);
+extern "C" IOService *native_keyevents_allocate(void) __attribute__((weak_import));
+extern "C" bool native_aks_state_enabled(void) __attribute__((weak_import));
 extern "C" bool native_source_root_policies_load(void);
 // NativeUfs records how far root start got and the last soft-failure reason.
 extern "C" volatile uint32_t native_ufs_root_step;
@@ -251,14 +254,30 @@ extern "C" const OSMetaClass *native_source_storage_parent(void)
 static void start_data_disk(IOService *provider)
 {
     IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
-    const bool seed = map && (map->getProperty("PackedRAMDisk") || map->getProperty("RAMDisk"));
+    const bool hasMap = map != nullptr;
+    OSObject *packed = map ? map->getProperty("PackedRAMDisk") : nullptr;
+    OSObject *raw = map ? map->getProperty("RAMDisk") : nullptr;
+    const bool seed = packed || raw;
     OSSafeReleaseNULL(map);
-    if (!seed) return;
+    if (!seed) {
+        printf("SourceStorage: Data disk skipped (hasMap=%d packed=%p ram=%p)\n", hasMap ? 1 : 0, packed, raw);
+        return;
+    }
     IOService *disk = OSDynamicCast(IOService, OSMetaClass::allocClassWithName("NativeRamBlock"));
     if (!disk) panic("SourceStorage: cannot allocate the Data disk");
     const char *step = !disk->init() ? "init" : !disk->attach(provider) ? "attach" : !disk->start(provider) ? "start" : nullptr;
     if (step) panic("SourceStorage: Data disk %s failed", step);
     printf("SourceStorage: Data disk started\n");
+}
+
+static void start_keystore_service(IOService *provider)
+{
+    if (!&native_keyevents_allocate || !&native_aks_state_enabled || !native_aks_state_enabled()) return;
+    IOService *ks = native_keyevents_allocate();
+    if (!ks) panic("SourceStorage: cannot allocate AppleKeyStore state service");
+    const char *step = !ks->init() ? "init" : !ks->attach(provider) ? "attach" : !ks->start(provider) ? "start" : nullptr;
+    if (step) panic("SourceStorage: AppleKeyStore %s failed", step);
+    printf("SourceStorage: AppleKeyStore state service started\n");
 }
 
 extern "C" void native_source_storage_start(void)
@@ -267,6 +286,8 @@ extern "C" void native_source_storage_start(void)
     if (!PE_parse_boot_argn("native-source-storage", &enabled, sizeof(enabled)) || enabled != 1 || attempted)
         return;
     attempted = true;
+    unsigned requireRoot = 0;
+    PE_parse_boot_argn("native-ufs-root", &requireRoot, sizeof(requireRoot));
     OSReturn status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
     if (status != kOSReturnSuccess)
         panic("SourceStorage: IOStorageFamily load failed %x", status);
@@ -279,8 +300,13 @@ extern "C" void native_source_storage_start(void)
 
     // Authenticate policies before registering hardware-facing classes. The
     // firmware hands off the envelope; the trusted anchor is compiled in.
-    if (!native_source_root_policies_load())
-        panic("SourceStorage: root policy handoff or authentication failed");
+    // Without native-ufs-root=1, allow a read-only UFS probe boot when no
+    // RootPolicies handoff is staged in /chosen/memory-map.
+    if (!native_source_root_policies_load()) {
+        if (requireRoot == 1)
+            panic("SourceStorage: root policy handoff or authentication failed");
+        printf("SourceStorage: root policies absent; read-only UFS probe mode\n");
+    }
     status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
     if (status != kOSReturnSuccess)
         panic("SourceStorage: APFS load failed %x", status);
@@ -288,23 +314,41 @@ extern "C" void native_source_storage_start(void)
     if (!handle) panic("SourceStorage: cannot begin class registration");
     source_storage_base_init();
     source_storage_ufs_init();
+    source_storage_transport_init();
     source_storage_ram_init();
     status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess)
         panic("SourceStorage: class registration failed %x", status);
 
+    OSDictionary *ufsMatch = IOService::nameMatching("ufshc");
+    IOService *ufsProvider = ufsMatch ? IOService::waitForMatchingService(ufsMatch, 5000000000ULL) : nullptr;
+    if (ufsMatch) ufsMatch->release();
     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
-    IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    IOService *platformProvider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    if (matching) matching->release();
+    IOService *provider = ufsProvider ? ufsProvider : platformProvider;
     if (!provider) panic("SourceStorage: platform root unavailable");
+    printf("SourceStorage: attaching NativeUfs to provider %s\n", provider->getName());
     storageDriver = native_ufs_source_create();
     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
     const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
                        !storageDriver->start(provider) ? "start" : nullptr;
-    if (step)
-        panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
-              native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
+    if (step) {
+        if (requireRoot == 1)
+            panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
+                  native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
+        printf("SourceStorage: UFS %s soft-failed (root step %u: %s); continuing boot\n",
+               step, native_ufs_root_step,
+               native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
+        if (ufsProvider) ufsProvider->release();
+        if (platformProvider) platformProvider->release();
+        return;
+    }
     printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
-    start_data_disk(provider);
+    start_data_disk(platformProvider ? platformProvider : provider);
+    start_keystore_service(platformProvider ? platformProvider : provider);
+    if (ufsProvider) ufsProvider->release();
+    if (platformProvider) platformProvider->release();
     // The UFS log area exists from here on; the writer only runs with sheng-log=1.
     boot_log_tick(0);
     unsigned log = 0;
