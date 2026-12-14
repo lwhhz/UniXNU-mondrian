@@ -339,3 +339,7 @@ armcpu-sleep-hook.patch
 # destination-port kind (in-space / kernel / reply / kobject), plus 24-frame
 # stack samples to reach the caller above Foundation.
 0607-k60-xpc-send-probe.patch
+
+# Run 50: dump exceptions for mobileactivationd (crash-looping while SpringBoard
+# waits on MobileActivation's synchronous XPC).
+0608-k60-exc-mobileactivationd.patch
