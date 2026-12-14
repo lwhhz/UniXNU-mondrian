@@ -347,3 +347,7 @@ armcpu-sleep-hook.patch
 # Run 51: on an exception, print which dyld image owns the faulting pc
 # (walk task->all_image_info_addr) - identifies the crashed library.
 0609-k60-exc-dyld-image.patch
+
+# Run 52: dump the NSError / NSString objects in mobileactivationd's EXC_BREAKPOINT
+# registers (x0/x1str/x19/x20) - object description text for the migration failure.
+0610-k60-exc-nserror-dump.patch
