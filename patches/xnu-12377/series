@@ -324,3 +324,9 @@ armcpu-sleep-hook.patch
 0602-k60-msgsend-attrib.patch
 0603-k60-msgcorr.patch
 0604-k60-msgpend.patch
+
+# Darwin 27's CoreServicesInternal drops from its URL property attributes what the
+# root volume's ATTR_VOL_ATTRIBUTES does not list; VFS_DFLT_ATTR_CMN lacked
+# ATTR_CMN_FULLPATH, so no bundle had a canonical path and LaunchServices
+# registered no application (HakiOS 0007, proven on 24B119).
+0605-k60-vfs-fullpath.patch
