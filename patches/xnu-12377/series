@@ -330,3 +330,7 @@ armcpu-sleep-hook.patch
 # ATTR_CMN_FULLPATH, so no bundle had a canonical path and LaunchServices
 # registered no application (HakiOS 0007, proven on 24B119).
 0605-k60-vfs-fullpath.patch
+
+# Run 48 (EDR probe): record bootstrap lookup/check-in messages to launchd that
+# name libEDR (any sender) and the matching reply on the sender's reply port.
+0606-k60-edr-probe.patch
