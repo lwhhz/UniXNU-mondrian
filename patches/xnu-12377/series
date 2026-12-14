@@ -334,3 +334,8 @@ armcpu-sleep-hook.patch
 # Run 48 (EDR probe): record bootstrap lookup/check-in messages to launchd that
 # name libEDR (any sender) and the matching reply on the sender's reply port.
 0606-k60-edr-probe.patch
+
+# Run 49: per-thread last SpringBoard send with first 64 body bytes and
+# destination-port kind (in-space / kernel / reply / kobject), plus 24-frame
+# stack samples to reach the caller above Foundation.
+0607-k60-xpc-send-probe.patch
