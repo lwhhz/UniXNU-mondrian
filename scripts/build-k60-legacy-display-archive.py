@@ -77,6 +77,37 @@ def compile_kernel_cpp(tree: Path, src: Path, obj: Path, env: dict):
     run(out_cmd, cwd=rec["directory"], env=env)
 
 
+def defer_mod_init(obj_path: Path) -> None:
+    """Move __mod_init_func into __DATA,__k60_disp_init so the probe can call
+    the constructors inside OSMetaClass::preModLoad/postModLoad."""
+    import struct
+
+    raw_obj = bytearray(obj_path.read_bytes())
+    magic, _, _, _, ncmds, _ = struct.unpack_from("<6I", raw_obj, 0)
+    if magic != 0xfeedfacf:
+        raise SystemExit(f"Unexpected Mach-O magic {hex(magic)} in {obj_path}")
+    off = 32
+    renamed = 0
+    for _ in range(ncmds):
+        cmd, cmdsz = struct.unpack_from("<II", raw_obj, off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            nsects = struct.unpack_from("<I", raw_obj, off + 64)[0]
+            soff = off + 72
+            for _ in range(nsects):
+                secname = bytes(raw_obj[soff:soff + 16]).split(b"\x00", 1)[0]
+                if secname == b"__mod_init_func":
+                    raw_obj[soff:soff + 16] = b"__k60_disp_init\x00"
+                    raw_obj[soff + 16:soff + 32] = b"__DATA\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+                    struct.pack_into("<I", raw_obj, soff + 64, 0)  # S_REGULAR
+                    renamed += 1
+                soff += 80
+        off += cmdsz
+    if renamed != 1:
+        raise SystemExit(f"Expected 1 __mod_init_func section in {obj_path.name}, found {renamed}")
+    obj_path.write_bytes(raw_obj)
+    print(f"+ deferred __mod_init_func -> __DATA,__k60_disp_init in {obj_path.name}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tree", default=".")
@@ -124,31 +155,7 @@ def main():
     # Defer NativeLegacyDisplay's static C++ constructor out of __mod_init_func into
     # __DATA,__k60_disp_init (S_REGULAR) so LegacyDisplayProbe invokes it AFTER
     # com.apple.iokit.IOMobileGraphicsFamily has loaded and initialized its gMetaClass.
-    import struct as _struct
-    raw_obj = bytearray(component_obj.read_bytes())
-    magic, _, _, _, ncmds, _ = _struct.unpack_from("<6I", raw_obj, 0)
-    if magic != 0xfeedfacf:
-        raise SystemExit(f"Unexpected Mach-O magic {hex(magic)} in {component_obj}")
-    off = 32
-    renamed = 0
-    for _ in range(ncmds):
-        cmd, cmdsz = _struct.unpack_from("<II", raw_obj, off)
-        if cmd == 0x19:  # LC_SEGMENT_64
-            nsects = _struct.unpack_from("<I", raw_obj, off + 64)[0]
-            soff = off + 72
-            for _ in range(nsects):
-                secname = bytes(raw_obj[soff:soff + 16]).split(b"\x00", 1)[0]
-                if secname == b"__mod_init_func":
-                    raw_obj[soff:soff + 16] = b"__k60_disp_init\x00"
-                    raw_obj[soff + 16:soff + 32] = b"__DATA\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-                    _struct.pack_into("<I", raw_obj, soff + 64, 0)  # S_REGULAR
-                    renamed += 1
-                soff += 80
-        off += cmdsz
-    if renamed != 1:
-        raise SystemExit(f"Expected 1 __mod_init_func section in {component_obj}, found {renamed}")
-    component_obj.write_bytes(raw_obj)
-    print(f"+ deferred __mod_init_func -> __DATA,__k60_disp_init in {component_obj.name}")
+    defer_mod_init(component_obj)
 
     abi = tree / "kits/mondrian/display-abi"
     for name in ("original-bindings", "original-addresses"):
@@ -162,6 +169,13 @@ def main():
     if not probe_src.is_file():
         raise SystemExit(f"Missing required display probe: {probe_src}")
     compile_kernel_cpp(tree, probe_src, out / "LegacyDisplayProbe.o", env)
+
+    stub_src = abi / "K60AppleBacklightStub.cpp"
+    if not stub_src.is_file():
+        raise SystemExit(f"Missing required backlight stub: {stub_src}")
+    stub_obj = out / "K60AppleBacklightStub.o"
+    compile_kernel_cpp(tree, stub_src, stub_obj, env)
+    defer_mod_init(stub_obj)
 
     # Check any remaining undefined _native_legacy_* symbols (e.g. optional IOAV/hotplug hooks)
     nm = subprocess.run(["llvm-nm", "-u", str(component_obj)],

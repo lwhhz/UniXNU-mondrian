@@ -469,6 +469,7 @@ kernel_args = [
   "offline-legacy-register=1", "offline-legacy-validate=1",
   "offline-legacy-transfer=1", "offline-legacy-retire=1",
   "sheng-vsync=60", "sheng-fb-half=1",
+  "k60_backlight_stub=1",
   "no-effaceable-storage=1",
   "k60_usblog=2", "k60_console_export=1",
 ]
