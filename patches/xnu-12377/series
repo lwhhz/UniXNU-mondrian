@@ -351,3 +351,7 @@ armcpu-sleep-hook.patch
 # Run 52: dump the NSError / NSString objects in mobileactivationd's EXC_BREAKPOINT
 # registers (x0/x1str/x19/x20) - object description text for the migration failure.
 0610-k60-exc-nserror-dump.patch
+
+# Run 53: report hw.ephemeral_storage=0 for the PackedRAMDisk boot so keybagd and
+# usermanagerd initialize the keybag/keychain instead of skipping init.
+0611-k60-hw-ephemeral-storage-zero.patch
