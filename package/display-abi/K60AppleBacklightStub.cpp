@@ -154,6 +154,84 @@ K60AppleBacklightStub::publishProperties(void)
         setProperty("IODisplayParameters", parameters);
     }
 
+    /*
+     * iPadOS 27 CoreBrightness reads the marketing table, the product
+     * luminances and the six-key calibration dictionary while it builds the
+     * display container; missing values crash backboardd in CoreBrightness.
+     * The numbers only scale the slider (the panel luminance was not
+     * measured).  The panel itself remains under the GOP presenter.
+     */
+    {
+        const int32_t marketing[3] = {
+            (int32_t)(2U << 16), (int32_t)(140U << 16), (int32_t)(500U << 16),
+        };
+
+        if (OSData *data = OSData::withBytes(marketing, sizeof(marketing))) {
+            setProperty("backlight-marketing-table", data);
+            data->release();
+        }
+    }
+    {
+        const int32_t maxFixed = (int32_t)(500U << 16);
+
+        if (OSData *data = OSData::withBytes(&maxFixed, sizeof(maxFixed))) {
+            setProperty("LmaxProduct", data);
+            data->release();
+        }
+    }
+    {
+        static const struct {
+            const char *key;
+            uint32_t nits;
+        } products[] = {
+            { "LminProduct", 2 },
+            { "LmidProduct", 140 },
+        };
+
+        for (unsigned int i = 0; i < sizeof(products) / sizeof(products[0]); i++) {
+            if (OSNumber *n = OSNumber::withNumber(products[i].nits, 32)) {
+                setProperty(products[i].key, n);
+                n->release();
+            }
+        }
+    }
+    {
+        OSDictionary *cal = OSDictionary::withCapacity(6);
+
+        if (cal != nullptr) {
+            static const struct {
+                const char *key;
+                uint32_t nits;
+            } fields[] = {
+                { "lMinProduct", 2 },
+                { "lMidProduct", 140 },
+                { "lMaxProduct", 500 },
+                { "lMinPanel", 2 },
+                { "lMidPanel", 140 },
+                { "lMaxPanel", 500 },
+            };
+
+            for (unsigned int i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+                OSNumber *n = OSNumber::withNumber((uint64_t)fields[i].nits << 16, 32);
+
+                if (n != nullptr) {
+                    cal->setObject(fields[i].key, n);
+                    n->release();
+                }
+            }
+            setProperty("backlight-calibration-parameters", cal);
+            cal->release();
+        }
+    }
+    {
+        const uint8_t force = 1;
+
+        if (OSData *data = OSData::withBytes(&force, sizeof(force))) {
+            setProperty("force-brightness-control", data);
+            data->release();
+        }
+    }
+
     setProperty("backlight-control", kOSBooleanTrue);
     setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
 
