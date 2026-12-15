@@ -181,6 +181,8 @@ int dsi_dcs(const uint8_t *buf, uint32_t len, bool lp)
 
 extern "C" bool k60_dsi_init(void);
 extern "C" int k60_dsi_set_dbv(uint32_t dbv);
+extern "C" int k60_dsi_panel_on(void);
+extern "C" int k60_dsi_panel_off(void);
 extern "C" uint32_t k60_dsi_last_dbv(void);
 
 extern "C" bool
@@ -212,4 +214,54 @@ extern "C" uint32_t
 k60_dsi_last_dbv(void)
 {
     return gLastDbv;
+}
+
+/* True panel wake: DCS 0x11 Sleep Out, 120 ms, DCS 0x29 Display On, 20 ms.
+ * The caller sends the brightness after this returns. */
+extern "C" int
+k60_dsi_panel_on(void)
+{
+    uint8_t sleep_out = 0x11;
+    uint8_t display_on = 0x29;
+    int rc;
+
+    if (!dsi_init()) {
+        return -1;
+    }
+    rc = dsi_dcs(&sleep_out, 1, false);
+    if (rc != 0) {
+        return rc;
+    }
+    IODelay(120 * 1000);
+    rc = dsi_dcs(&display_on, 1, false);
+    if (rc != 0) {
+        return rc;
+    }
+    IODelay(20 * 1000);
+    return 0;
+}
+
+/* True panel sleep: DCS 0x28 Display Off, 20 ms, DCS 0x10 Enter Sleep, 100 ms
+ * (the live m11a term sequence).  DBV 0 alone is not a panel sleep. */
+extern "C" int
+k60_dsi_panel_off(void)
+{
+    uint8_t display_off = 0x28;
+    uint8_t sleep_in = 0x10;
+    int rc;
+
+    if (!dsi_init()) {
+        return -1;
+    }
+    rc = dsi_dcs(&display_off, 1, false);
+    if (rc != 0) {
+        return rc;
+    }
+    IODelay(20 * 1000);
+    rc = dsi_dcs(&sleep_in, 1, false);
+    if (rc != 0) {
+        return rc;
+    }
+    IODelay(100 * 1000);
+    return 0;
 }

@@ -11,9 +11,11 @@
  * This supplies the service identity and the display-parameter range, and
  * drives the panel's DSI DCS 0x51 online brightness (the same 12-bit DBV
  * transport validated by the iOS 16 brightness-19 build).  A request with
- * brightness-nits <= 0 maps to DBV 0, which turns the panel's lit pixels off.
- * The service is gated by boot-arg k60_backlight_stub=1; k60_backlight_dsi=0
- * keeps the identity but leaves the panel untouched.
+ * brightness-nits <= 0 sends the real DCS 0x28/0x10 panel sleep sequence; a
+ * positive request wakes the panel (0x11/0x29) and then sends 0x51.  The
+ * service is gated by boot-arg k60_backlight_stub=1; k60_backlight_dsi=0 keeps
+ * the identity but leaves the panel untouched.  k60_backlight_force_dbv is a
+ * diagnostic override for the initial DBV only.
  */
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -30,6 +32,8 @@
 extern "C" void k60_applebacklight_stub_start(void);
 extern "C" bool k60_dsi_init(void);
 extern "C" int k60_dsi_set_dbv(uint32_t dbv);
+extern "C" int k60_dsi_panel_on(void);
+extern "C" int k60_dsi_panel_off(void);
 
 namespace {
 
@@ -98,6 +102,7 @@ private:
     uint32_t fLevel = 2047;
     uint32_t fDsiFailures = 0;
     bool fDsiOk = false;
+    bool fPanelAsleep = false;
     bool fStopped = false;
     IOWorkLoop *fLoop = nullptr;
     IOTimerEventSource *fTimer = nullptr;
@@ -428,11 +433,17 @@ K60AppleBacklightStub::startWorker(void)
         return;
     }
     if (k60_dsi_init()) {
-        const uint32_t dbv = dbvFromLevel(kMaxLevel);
+        uint32_t forceDbv = 0;
+        const bool forced = PE_parse_boot_argn("k60_backlight_force_dbv",
+                                               &forceDbv, sizeof(forceDbv));
+        uint32_t dbv = forced ?
+            (forceDbv > kMaxDbv ? kMaxDbv : forceDbv) : dbvFromLevel(kMaxLevel);
+        const int onrc = k60_dsi_panel_on();
         const int rc = k60_dsi_set_dbv(dbv);
 
         fDsiOk = true;
-        printf("K60-ARMBL: DSI ready; initial dbv=0x%x rc=%d\n", dbv, rc);
+        printf("K60-ARMBL: DSI ready; panel-on rc=%d; initial dbv=0x%x rc=%d force=%d\n",
+               onrc, dbv, rc, forced ? 1 : 0);
     } else {
         printf("K60-ARMBL: DSI unavailable; panel stays at its current brightness\n");
     }
@@ -456,14 +467,39 @@ K60AppleBacklightStub::requestAction(OSObject *owner, IOTimerEventSource *sender
     level = __atomic_load_n(&gRequestLevel, __ATOMIC_ACQUIRE);
     dbv = dbvFromLevel(level);
     if (self->fDsiOk) {
-        rc = k60_dsi_set_dbv(dbv);
+        if (level == 0) {
+            if (!self->fPanelAsleep) {
+                rc = k60_dsi_panel_off();
+                if (rc == 0) {
+                    self->fPanelAsleep = true;
+                }
+            } else {
+                rc = 0;
+            }
+        } else {
+            if (self->fPanelAsleep) {
+                rc = k60_dsi_panel_on();
+                if (rc == 0) {
+                    self->fPanelAsleep = false;
+                }
+            } else {
+                rc = 0;
+            }
+            if (!self->fPanelAsleep) {
+                const int writeRc = k60_dsi_set_dbv(dbv);
+
+                if (rc == 0) {
+                    rc = writeRc;
+                }
+            }
+        }
         if (rc != 0) {
             self->fDsiFailures++;
         }
     }
     self->fLevel = level;
-    printf("K60-ARMBL: apply level=%u dbv=0x%x rc=%d dsi_failures=%u\n",
-           level, dbv, rc, self->fDsiFailures);
+    printf("K60-ARMBL: apply level=%u dbv=0x%x rc=%d asleep=%d dsi_failures=%u\n",
+           level, dbv, rc, self->fPanelAsleep ? 1 : 0, self->fDsiFailures);
     self->publishValue(level);
 }
 
