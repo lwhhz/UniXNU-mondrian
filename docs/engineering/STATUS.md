@@ -13,7 +13,7 @@
 - **显示栈。** GopFramebuffer + NativeLegacyDisplay 持续出帧（软件合成），这是 27 线当前通到 UI 的路径。
 - **背光。** AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布，CoreBrightness 能识别并发亮度请求（`arkp3` 24 次）。`blreal2` 自动测试里，用户目视确认 `0x51` 变暗、`0x28→0x10` 真面板睡眠、`0x11→0x29` 亮回。
 - **亮度调节仍未通（已暂停）。** `blreal3` 的 301 次 `0x51` 写入全部 `rc=0`、`dsi_failures=0`，但屏幕肉眼不变暗；`blreal4` 每次更新重发 `0x11/0x29` 的实验（`63e354e3`）同样无效，已回退到 `b886960a`，实验提交留在本地分支 `archive/blreal4-wake-experiment`（未推送）。
-- **27 线还没做 / 没验证**：触摸、物理按键、GPU/Metal、热、WiFi、蓝牙、音频/电池、蜂窝、相机等。`docs/research/EIGHT-STEPS-27.toml` 仍是 11 月的研究账本（8 个条目，不含显示/触摸），不能当成 12-15 的进度表；下一步按 `PORTING-PLAN.md` 的 stage-1 顺序是触摸（Goodix GT9916R）。
+- **触摸已进入离线构建（	ouch1，2026-12-15，commit ed3d3fd），尚未上机验证**：K60 Goodix 驱动 + ShengHidInput HID sink + 24A446 ABI 绑定，boot-arg k60_touch=1；镜像 uild/artifacts/phase2-touch1-20261215-212315/boot.img。其余物理按键、GPU/Metal、热、WiFi、蓝牙、音频/电池、蜂窝、相机等 27 线仍未做/未验证。docs/research/EIGHT-STEPS-27.toml 仍是 11 月的研究账本（8 个条目，不含显示/触摸），不能当成 12-15 的进度表。
 - **构建注意。** `scripts/ios27-inputs.py` 的 kernel key 尚未覆盖 `package/display-abi/` 的新源文件；改这些文件后需 `K60_FORCE_KERNEL=1`。`0613` 仍是诊断形态（带 `K60-ARK` 高频日志）。
 
 ### 历史结论：重新审视（2026-11-16）
