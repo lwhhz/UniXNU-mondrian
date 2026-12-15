@@ -470,8 +470,8 @@ kernel_args = [
   "offline-legacy-transfer=1", "offline-legacy-retire=1",
   "sheng-vsync=60", "sheng-fb-half=1",
   "k60_backlight_stub=1",
-  # blreal2 diagnostic: force the initial DSI DBV to 0x100 (256) for one flight.
-  "k60_backlight_force_dbv=256",
+  # blreal2 diagnostic: run the automatic DSI dim/bright/sleep cycle for one flight.
+  "k60_panel_test=1",
   "no-effaceable-storage=1",
   "k60_usblog=2", "k60_console_export=1",
 ]

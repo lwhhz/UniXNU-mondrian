@@ -100,7 +100,7 @@ int dsi_dcs(const uint8_t *buf, uint32_t len, bool lp)
     uint32_t words[2 + (DsiMaxPayload + 3) / 4];
     uint32_t n = 0, i;
 
-    if (!gMap || !len || len > DsiMaxPayload || gFailures >= 8) {
+    if (!gMap || !len || len > DsiMaxPayload) {
         return -1;
     }
     if (len <= 2) {
@@ -171,8 +171,10 @@ int dsi_dcs(const uint8_t *buf, uint32_t len, bool lp)
     }
     if (rc) {
         ++gFailures;
-        printf("K60-DSI: DCS 0x%02x (%u bytes) failed %d status=0x%x int=0x%x\n",
-            buf[0], len, rc, dsi_rd(DsiStatus), dsi_rd(DsiIntCtrl));
+        if (gFailures <= 8) {
+            printf("K60-DSI: DCS 0x%02x (%u bytes) failed %d status=0x%x int=0x%x\n",
+                buf[0], len, rc, dsi_rd(DsiStatus), dsi_rd(DsiIntCtrl));
+        }
     }
     return rc;
 }
