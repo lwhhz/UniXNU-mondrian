@@ -6,14 +6,16 @@ Redmi K60（代号 **mondrian**，高通 **SM8475**）的 UniXNU 设备支持仓
 
 [English](README_EN.md)
 
-> 最后更新：2026-11-25。状态明细见 [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md)，总方案见 [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md)，工作流见 [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md)。
+> 最后更新：2026-12-15。状态明细见 [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md)，总方案见 [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md)，工作流见 [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md)。
 
-- `main` 是 27 线唯一基线；iOS 16.6.1（20G81）线已归档为 `archive/ios16-20261120`，仍可用 `--os ipados-16.6.1-20G81` 构建。
-- 27 内核已能打印完整文本（r290n，`boot.img 311f4f54…`）；r313h 首次把 source-storage 链接进内核（`boot.img 932d50ad…`），但上机全绿屏、console 0 字节，正在按单变量二分定位（首嫌疑 `0580` GIC 补丁）。
+- `main` 是 iOS 27 线唯一基线。2026-12-15 已到**稳定锁屏**：Stage 0 之后 APFS / launchd / SpringBoard 起来，GopFramebuffer + NativeLegacyDisplay 持续出帧；`arkp3` 上机到 630 秒时 `xfer=1700`、BLS watchdog 0、mobileactivationd 异常 0、SpringBoard / backboardd 各启动 1 次，用户目视确认不再循环重启。详见 [`STATUS.md`](docs/engineering/STATUS.md) 的 2026-12-15 当前结论。
+- 背光：AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布；用户目视确认了真正的面板睡眠/唤醒（`0x28→0x10` / `0x11→0x29`）。正常亮度调节仍无效（301 次 `0x51` 全部 `rc=0` 但屏幕不变暗），已暂停；实验提交已回退到 `b886960a`。下一步按项目顺序是触摸（Goodix GT9916R）。
 - `unixnu` 分区已写入 27 三窗口镜像（34,359,738,368 B；OS / SystemOS / Data 四段 `cmp -n` 全部 MATCH）。
-- 飞行前置条件与未决 blocker 见 [`docs/engineering/IOS27-FLIGHT-BLOCKERS.toml`](docs/engineering/IOS27-FLIGHT-BLOCKERS.toml)；未满足前不构建、不上机。
+- iOS 16.6.1 的旧配置仍在 `configs/mondrian_defconfig` 等位置保留作参考，但已不是主线。27 线的 blocker 记录见 [`docs/engineering/IOS27-FLIGHT-BLOCKERS.toml`](docs/engineering/IOS27-FLIGHT-BLOCKERS.toml)。
 
 ## 八步流程进度
+
+> 下表由 `docs/research/EIGHT-STEPS.toml` 生成，是 **iOS 16.6.1 线的历史八步证据**，不代表 iOS 27 当前状态。iOS 27 的当前状态见 [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md) 的 2026-12-15 当前结论；[`docs/research/EIGHT-STEPS-27.toml`](docs/research/EIGHT-STEPS-27.toml) 仍是 11 月的研究账本（未含显示/触摸）。
 
 <!-- EIGHT-STEP-TABLE:BEGIN -->
 | 硬件 | ① 同型 | ② 官方 | ③ 反编译 | ④ 广域 | ⑤ 方案 | ⑥ 深挖 | ⑦ 核验 | ⑧ 上机 | 当前状态 |

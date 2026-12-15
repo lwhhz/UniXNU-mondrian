@@ -73,7 +73,7 @@
 
 ## 当前状态
 
-构建与上机：**冻结**（`docs/engineering/BUILD-FREEZE.md`）。
+截至 2026-12-15，iOS 27 线已到稳定锁屏；当前结论以 `docs/engineering/STATUS.md` 为准。构建与上机自 2026-12-11 起恢复（仍只允许 `fastboot boot`）；`docs/engineering/BUILD-FREEZE.md` 是 2026-11-23 的历史冻结记录，已不生效。
 
 ## 开工先读认知索引（AOCI）
 

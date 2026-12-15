@@ -1,6 +1,8 @@
 # Build and flight freeze — 2026-11-23
 
-`state = "frozen"` (build and flight)
+`state = "unfrozen"` (build and flight) — superseded; see the 2026-12-15 note below.
+
+> **2026-12-15 注：本冻结已不再生效。** 用户后来按轮次批准了构建与 `fastboot boot`（仍仅 RAM 启动、不 flash），2026-12-11 已上机到 Stage 0、12-15 已到稳定锁屏。当前状态见 `docs/engineering/STATUS.md` 的 2026-12-15 当前结论。本文件保留为 2026-11-23 的历史记录。
 
 The user's instruction on 2026-11-23: the iOS 27 repositories that reach userland
 have not been copied completely, and no build or boot may happen until every

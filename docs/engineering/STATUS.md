@@ -3,11 +3,22 @@
 > 本文件收纳 README 里的详细状态表与阶段性变更摘要。
 > README 只保留设备身份、八步进度、仓库结构与构建入口。
 
-本轮更新时间：2026-11-16
+本轮更新时间：2026-12-15
 
-### 重新审视后的当前结论（2026-11-16）
+### 当前结论（2026-12-15，iOS 27.0.1 / 24A446）
 
-完整依据与待办见 [重新审视报告](../audits/REASSESSMENT-2026-11-16.md)。本次只核对证据与文档，没有新构建或上机；下方带日期的旧结论是历史记录，发生冲突时以本节为准。
+本节取代 2026-11-16 的结论；再往下的 11 月小节都是历史记录。
+
+- **已到稳定锁屏。** 2026-12-11 的 Stage 0 让内核过 `bsd_init` 到 root wait；之后挂载 APFS、起 launchd/SpringBoard。12-15 的 `arkp3` 上机跑到 630 秒：`xfer=1700`，`BLS TSM/CB_DM watchdog` 0 次，`mobileactivationd` 异常 0 次，SpringBoard / backboardd 各只启动 1 次；用户目视确认锁屏稳定、不循环重启。
+- **显示栈。** GopFramebuffer + NativeLegacyDisplay 持续出帧（软件合成），这是 27 线当前通到 UI 的路径。
+- **背光。** AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布，CoreBrightness 能识别并发亮度请求（`arkp3` 24 次）。`blreal2` 自动测试里，用户目视确认 `0x51` 变暗、`0x28→0x10` 真面板睡眠、`0x11→0x29` 亮回。
+- **亮度调节仍未通（已暂停）。** `blreal3` 的 301 次 `0x51` 写入全部 `rc=0`、`dsi_failures=0`，但屏幕肉眼不变暗；`blreal4` 每次更新重发 `0x11/0x29` 的实验（`63e354e3`）同样无效，已回退到 `b886960a`，实验提交留在本地分支 `archive/blreal4-wake-experiment`（未推送）。
+- **27 线还没做 / 没验证**：触摸、物理按键、GPU/Metal、热、WiFi、蓝牙、音频/电池、蜂窝、相机等。`docs/research/EIGHT-STEPS-27.toml` 仍是 11 月的研究账本（8 个条目，不含显示/触摸），不能当成 12-15 的进度表；下一步按 `PORTING-PLAN.md` 的 stage-1 顺序是触摸（Goodix GT9916R）。
+- **构建注意。** `scripts/ios27-inputs.py` 的 kernel key 尚未覆盖 `package/display-abi/` 的新源文件；改这些文件后需 `K60_FORCE_KERNEL=1`。`0613` 仍是诊断形态（带 `K60-ARK` 高频日志）。
+
+### 历史结论：重新审视（2026-11-16）
+
+完整依据与待办见 [重新审视报告](../audits/REASSESSMENT-2026-11-16.md)。这一节只核对证据与文档，没有新构建或上机；它已被上文的 2026-12-15 结论取代，下面是带日期的历史记录。
 
 - 已登记的可启动 main 基线是 `baseline-20261116a`；当前 main 为 `1eba4b9` / `snap-r219`，此后提交包含文档与门禁修复，不能把历史镜像当作当前 HEAD 已上机的证明。
 - WiFi c7 已读到硬件 SBL/READY，而软件仍为 PBL/POR，超时 `-110`。软件轮询能调用 MHI IRQ handler；`MSI delivered` 打印又在初始化成功后的循环，c7 的失败路径不会执行。现有日志不能证明 MSI 是否到达，也不能把主动推 AMSS 当成已验证根治。c8 暂停，先审重复下载、重入与 READY/M0 转移。
@@ -21,6 +32,7 @@
 > 待办与计划里不写死上游 SHA（★37 / HR-72）——上游每小时都在推进，
 > 写死的 SHA 第二天就过时。查最新状态用 `scripts/track-upstream-branches.py`。
 
+> **以下为历史记录。** “硬件状态明细”和 11 月变更摘要大多是 iOS 16.6.1 线的结论，不代表 2026-12-15 的 iOS 27 状态；当前状态只看上节。
 
 ### 可刷镜像（2026-11-14 15:09，真机验证）
 

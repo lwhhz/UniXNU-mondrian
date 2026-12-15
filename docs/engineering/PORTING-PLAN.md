@@ -41,7 +41,9 @@ ABL → fastboot boot boot.img
 - 真正的内核在 payload 的 `EFI/UniXNU/Payloads/kernel.macho`，不是 boot.img 内核槽。
 - 27 内核是 `MH_FILESET`（49 个条目）；16.6.1 是单 `MH_EXECUTE`，这是两者构建/运行差异的根源。
 
-## 4. 当前状态（2026-11-25）
+## 4. 历史状态（2026-11-25 快照，已过期）
+
+> 当前状态见 [`STATUS.md`](STATUS.md) 的 2026-12-15 当前结论。本节是 11-25 的旧快照，保留作历史。
 
 已完成：
 - 27 内核可构建、可打包、可被固件装载；内核能打印完整文本（P-313 字形修复后）。
