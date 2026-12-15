@@ -318,6 +318,15 @@ button-names = ["hold", "voldown", "volup"]
 [adt.buttons.u32]
 home-button-type = 2
 
+# /defaults/no-effaceable-storage: keybagd reads this DeviceTree property via
+# IORegistryEntryFromPath("IODeviceTree:/defaults"), and with it reads
+# /private/var/keybags/systembag.kb as a plain plist instead of unwrapping it
+# with the effaceable-storage key. The kernel seeds that plain plist (0592);
+# without this property keybagd rejects it, securityd gets no keybag and
+# mobileactivationd's data migration fails with "Failed to query keychain."
+[adt.defaults.u32]
+no-effaceable-storage = 1
+
 [package]
 # The framework checkout this board is built against.
 unixnu = "../UniXNU"
