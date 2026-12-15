@@ -355,3 +355,8 @@ armcpu-sleep-hook.patch
 # Run 53: report hw.ephemeral_storage=0 for the PackedRAMDisk boot so keybagd and
 # usermanagerd initialize the keybag/keychain instead of skipping init.
 0611-k60-hw-ephemeral-storage-zero.patch
+
+# Run 54: before each mobileactivationd spawn, seed its system container's
+# Library/internal/data_ark.plist with PreSydroDataMigrationCompleted=true so the
+# activation-data migration skips the failing keychain query.
+0612-k60-dataark-seed.patch
