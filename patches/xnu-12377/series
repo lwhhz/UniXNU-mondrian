@@ -360,3 +360,8 @@ armcpu-sleep-hook.patch
 # Library/internal/data_ark.plist with PreSydroDataMigrationCompleted=true so the
 # activation-data migration skips the failing keychain query.
 0612-k60-dataark-seed.patch
+
+# Run 55: mobileactivationd regained its keychain crash after the display stub
+# landed.  Log every data_ark.plist open (and mobileactivationd Library/internal
+# mkdir) to see which system-container path the daemon actually uses.
+0613-k60-ark-open-probe.patch
