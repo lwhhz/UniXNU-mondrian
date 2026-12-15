@@ -14,9 +14,7 @@
  * brightness-nits <= 0 sends the real DCS 0x28/0x10 panel sleep sequence; a
  * positive request wakes the panel (0x11/0x29) and then sends 0x51.  The
  * service is gated by boot-arg k60_backlight_stub=1; k60_backlight_dsi=0 keeps
- * the identity but leaves the panel untouched.  k60_backlight_force_dbv is a
- * diagnostic override for the initial DBV only; k60_panel_test=1 runs an
- * automatic dim -> sleep -> bright -> sleep panel cycle for visual testing.
+ * the identity but leaves the panel untouched.
  */
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -105,20 +103,15 @@ private:
     bool fDsiOk = false;
     bool fPanelAsleep = false;
     bool fStopped = false;
-    bool fTestMode = false;
-    uint32_t fTestStep = 0;
     IOWorkLoop *fLoop = nullptr;
     IOTimerEventSource *fTimer = nullptr;
     bool fTimerAdded = false;
-    IOTimerEventSource *fTestTimer = nullptr;
-    bool fTestTimerAdded = false;
 
     bool impersonate(void);
     void startWorker(void);
     void publishValue(uint32_t level);
     void publishProperties(void);
     static void requestAction(OSObject *owner, IOTimerEventSource *timer);
-    static void testAction(OSObject *owner, IOTimerEventSource *timer);
 };
 
 const OSMetaClass *K60AppleBacklightStub::gAppleClass = nullptr;
@@ -421,7 +414,6 @@ void
 K60AppleBacklightStub::startWorker(void)
 {
     uint32_t dsiAllowed = 1;
-    uint32_t testArg = 0;
 
     fLoop = IOWorkLoop::workLoop();
     if (fLoop != nullptr) {
@@ -444,39 +436,12 @@ K60AppleBacklightStub::startWorker(void)
         return;
     }
     fDsiOk = true;
-    fTestMode = PE_parse_boot_argn("k60_panel_test", &testArg, sizeof(testArg)) &&
-        testArg != 0;
-    if (fTestMode) {
-        if (fLoop != nullptr) {
-            fTestTimer = IOTimerEventSource::timerEventSource(this, testAction);
-            if (fTestTimer != nullptr &&
-                fLoop->addEventSource(fTestTimer) == kIOReturnSuccess) {
-                fTestTimerAdded = true;
-            }
-        }
-        const int onrc = k60_dsi_panel_on();
-        const int rc = k60_dsi_set_dbv(0x100);
-        printf("K60-ARMBL: SELFTEST start panel-on rc=%d dim dbv=0x100 rc=%d timer=%d\n",
-               onrc, rc, fTestTimer != nullptr ? 1 : 0);
-        fPanelAsleep = false;
-        fTestStep = 1;
-        if (fTestTimer != nullptr) {
-            fTestTimer->setTimeoutMS(10000);
-        }
-        return;
-    }
-    {
-        uint32_t forceDbv = 0;
-        const bool forced = PE_parse_boot_argn("k60_backlight_force_dbv",
-                                               &forceDbv, sizeof(forceDbv));
-        const uint32_t dbv = forced ?
-            (forceDbv > kMaxDbv ? kMaxDbv : forceDbv) : dbvFromLevel(kMaxLevel);
-        const int onrc = k60_dsi_panel_on();
-        const int rc = k60_dsi_set_dbv(dbv);
+    const int onrc = k60_dsi_panel_on();
+    const uint32_t dbv = dbvFromLevel(kMaxLevel);
+    const int rc = k60_dsi_set_dbv(dbv);
 
-        printf("K60-ARMBL: DSI ready; panel-on rc=%d; initial dbv=0x%x rc=%d force=%d\n",
-               onrc, dbv, rc, forced ? 1 : 0);
-    }
+    printf("K60-ARMBL: DSI ready; panel-on rc=%d; initial dbv=0x%x rc=%d\n",
+           onrc, dbv, rc);
 }
 
 void
@@ -496,12 +461,6 @@ K60AppleBacklightStub::requestAction(OSObject *owner, IOTimerEventSource *sender
     }
     level = __atomic_load_n(&gRequestLevel, __ATOMIC_ACQUIRE);
     dbv = dbvFromLevel(level);
-    if (self->fTestMode) {
-        self->fLevel = level;
-        printf("K60-ARMBL: SELFTEST ignores request level=%u dbv=0x%x\n", level, dbv);
-        self->publishValue(level);
-        return;
-    }
     if (self->fDsiOk) {
         if (level == 0) {
             if (!self->fPanelAsleep) {
@@ -540,68 +499,6 @@ K60AppleBacklightStub::requestAction(OSObject *owner, IOTimerEventSource *sender
 }
 
 void
-K60AppleBacklightStub::testAction(OSObject *owner, IOTimerEventSource *sender)
-{
-    K60AppleBacklightStub *self = static_cast<K60AppleBacklightStub *>(owner);
-    int rc = 0;
-
-    (void)sender;
-    if (self == nullptr || self->fStopped || !self->fTestMode) {
-        return;
-    }
-    if (self->fTestStep == 1) {
-        rc = k60_dsi_panel_off();
-        if (rc == 0) {
-            self->fPanelAsleep = true;
-        }
-        printf("K60-ARMBL: SELFTEST sleep rc=%d\n", rc);
-        self->fTestStep = 2;
-        if (self->fTestTimer != nullptr) {
-            self->fTestTimer->setTimeoutMS(5000);
-        }
-    } else if (self->fTestStep == 2) {
-        const int onrc = k60_dsi_panel_on();
-        const int brc = k60_dsi_set_dbv(0xfff);
-
-        rc = onrc != 0 ? onrc : brc;
-        if (onrc == 0) {
-            self->fPanelAsleep = false;
-        }
-        printf("K60-ARMBL: SELFTEST bright panel-on rc=%d dbv=0xfff rc=%d\n", onrc, brc);
-        self->fTestStep = 3;
-        if (self->fTestTimer != nullptr) {
-            self->fTestTimer->setTimeoutMS(10000);
-        }
-    } else if (self->fTestStep == 3) {
-        rc = k60_dsi_panel_off();
-        if (rc == 0) {
-            self->fPanelAsleep = true;
-        }
-        printf("K60-ARMBL: SELFTEST sleep rc=%d\n", rc);
-        self->fTestStep = 0;
-        if (self->fTestTimer != nullptr) {
-            self->fTestTimer->setTimeoutMS(5000);
-        }
-    } else {
-        const int onrc = k60_dsi_panel_on();
-        const int brc = k60_dsi_set_dbv(0x100);
-
-        rc = onrc != 0 ? onrc : brc;
-        if (onrc == 0) {
-            self->fPanelAsleep = false;
-        }
-        printf("K60-ARMBL: SELFTEST dim panel-on rc=%d dbv=0x100 rc=%d\n", onrc, brc);
-        self->fTestStep = 1;
-        if (self->fTestTimer != nullptr) {
-            self->fTestTimer->setTimeoutMS(10000);
-        }
-    }
-    if (rc != 0) {
-        self->fDsiFailures++;
-    }
-}
-
-void
 K60AppleBacklightStub::stop(IOService *provider)
 {
     fStopped = true;
@@ -612,15 +509,7 @@ K60AppleBacklightStub::stop(IOService *provider)
             fTimerAdded = false;
         }
     }
-    if (fTestTimer != nullptr) {
-        fTestTimer->cancelTimeout();
-        if (fLoop != nullptr && fTestTimerAdded) {
-            fLoop->removeEventSource(fTestTimer);
-            fTestTimerAdded = false;
-        }
-    }
     OSSafeReleaseNULL(fTimer);
-    OSSafeReleaseNULL(fTestTimer);
     OSSafeReleaseNULL(fLoop);
     IOService::stop(provider);
 }
@@ -629,7 +518,6 @@ void
 K60AppleBacklightStub::free(void)
 {
     OSSafeReleaseNULL(fTimer);
-    OSSafeReleaseNULL(fTestTimer);
     OSSafeReleaseNULL(fLoop);
     IOService::free();
 }
