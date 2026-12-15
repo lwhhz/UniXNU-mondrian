@@ -291,6 +291,14 @@ def kernel_lines(args) -> list[str]:
 	# Seam 1: the builder runs this hook against the tree, and the hook decides
 	# which of the objects the list names actually reach bsd/conf/files.
 	lines.append(file_line('conf-files-hook', device / 'scripts' / 'k60-conf-files-hook.py'))
+	# Board-owned display/input archives are built from these sources. A
+	# source edit must move the kernel key even when patches/board.toml do not.
+	for directory in ('package/display-abi', 'package/input-abi'):
+		lines.append(line(f'board-owned:{directory}',
+			tree_digest(device / directory, ('.c', '.cpp', '.h', '.json', '.S'))))
+	for name in ('build-k60-legacy-display-archive.py', 'build-k60-input-archive.py',
+	             'build-k60-driver.sh', 'write-display-report.py'):
+		lines.append(file_line(f'board-owned-tool:{name}', device / 'scripts' / name))
 	return lines
 
 

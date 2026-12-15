@@ -385,6 +385,11 @@ if [ "$NATIVE_LEGACY_DISPLAY" != 0 ] && [ "$NATIVE_LEGACY_DISPLAY" != 1 ]; then
   exit 1
 fi
 EXTRA_MAKE_ARGS+=("IOUserClient.cpo_CFLAGS_ADD=-DXNU_NATIVE_MOBILE_DISPLAY=$NATIVE_MOBILE_DISPLAY -DXNU_NATIVE_LEGACY_DISPLAY=$NATIVE_LEGACY_DISPLAY")
+NATIVE_K60_INPUT=${XNU_NATIVE_K60_INPUT:-0}
+if [ "$NATIVE_K60_INPUT" != 0 ] && [ "$NATIVE_K60_INPUT" != 1 ]; then
+  echo 'XNU_NATIVE_K60_INPUT must be 0 or 1' >&2
+  exit 1
+fi
 MOBILE_DISPLAY_STAMP=$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/.native-mobile-display-mode
 if [ "$(cat "$MOBILE_DISPLAY_STAMP" 2>/dev/null || echo 0)" != "$NATIVE_MOBILE_DISPLAY:$NATIVE_LEGACY_DISPLAY" ]; then
   rm -f "$ROOT/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOUserClient.cpo"
@@ -699,6 +704,22 @@ PY_LEGACY_DISPLAY
     KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$LEGACY_DISPLAY_ARCHIVE"
     KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $LEGACY_DISPLAY_ARCHIVE"
   fi
+  if [ "$NATIVE_K60_INPUT" = 1 ]; then
+    K60_INPUT_ARCHIVE=$ROOT/build/k60-input/libK60Input.late.a
+    test -f "$K60_INPUT_ARCHIVE"
+    python3 - "$K60_INPUT_ARCHIVE" "$ROOT" <<'PY_K60_INPUT'
+import hashlib,json,sys
+from pathlib import Path
+archive=Path(sys.argv[1]);root=Path(sys.argv[2]);report=json.loads(archive.with_name('build-report.json').read_text())
+if hashlib.sha256(archive.read_bytes()).hexdigest()!=report['archive_sha256']:
+    raise SystemExit('Rebuild and qualify the exact owned K60 input archive before linking')
+for name,digest in report['source_sha256'].items():
+    if hashlib.sha256((root/name).read_bytes()).hexdigest()!=digest:
+        raise SystemExit('Rebuild the owned K60 input archive after changing '+name)
+PY_K60_INPUT
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$K60_INPUT_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $K60_INPUT_ARCHIVE"
+  fi
   if [ "${XNU_NATIVE_AES:-0}" = 1 ]; then
     AES_ARCHIVE=${XNU_NATIVE_AES_ARCHIVE:-$ROOT/build/software-aes/libSoftwareAES.a}
     test -f "$AES_ARCHIVE"
@@ -810,7 +831,8 @@ python3 - "${XNU_NATIVE_AES:-0}" "${XNU_NATIVE_AES_ARCHIVE:-$ROOT/build/software
   "$NATIVE_VIRTIO_CONSOLE" "$ROOT/build/virtio-mmio-console/libVirtioMmioConsole.a" \
   "$NATIVE_OFFLINE_GPU" "$ROOT/build/native-offline-gpu/libNativeOfflineGPU.late.a" \
   "$SHENG_PMGR" "$ROOT/build/sheng-platform-power/libShengPlatformPower.a" \
-  "${XNU_NATIVE_ADRENO:-0}" "$ROOT/build/adreno740/libAdreno740.a" <<'PY'
+  "${XNU_NATIVE_ADRENO:-0}" "$ROOT/build/adreno740/libAdreno740.a" \
+  "$NATIVE_K60_INPUT" "$ROOT/build/k60-input/libK60Input.late.a" <<'PY'
 import hashlib
 from pathlib import Path
 import sys

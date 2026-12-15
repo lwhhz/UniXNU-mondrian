@@ -41,6 +41,7 @@ extern void k60_dump_msgsend_ring(void);
 extern void k60_list_launchdaemons(const char *path);
 extern void k60_dump_file(const char *path);
 extern void k60_applebacklight_stub_start(void);
+extern void k60_touch_probe_start(void);
 // Run 40: cryptex OS view state, exported by zzyb-native-cryptex-os-view.patch
 extern volatile int native_cryptex_os_stage;
 extern volatile int native_cryptex_os_status;
@@ -526,6 +527,7 @@ void native_legacy_display_late_probe(void) {
         display->release();
     }
     k60_applebacklight_stub_start();
+    k60_touch_probe_start();
 }
 
 } // extern "C"
