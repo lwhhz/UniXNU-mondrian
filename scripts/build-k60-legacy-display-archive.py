@@ -177,6 +177,11 @@ def main():
     compile_kernel_cpp(tree, stub_src, stub_obj, env)
     defer_mod_init(stub_obj)
 
+    dsi_src = abi / "K60DsiBacklight.cpp"
+    if not dsi_src.is_file():
+        raise SystemExit(f"Missing required DSI backlight transport: {dsi_src}")
+    compile_kernel_cpp(tree, dsi_src, out / "K60DsiBacklight.o", env)
+
     # Check any remaining undefined _native_legacy_* symbols (e.g. optional IOAV/hotplug hooks)
     nm = subprocess.run(["llvm-nm", "-u", str(component_obj)],
                         capture_output=True, text=True, check=True).stdout
