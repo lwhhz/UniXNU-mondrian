@@ -429,3 +429,41 @@ evidence = ["../../evidence/gpu-inputs-20261217/archive-report.json:1 records re
 done = true
 evidence = ["../../evidence/gpu1-gmu-20261217/capture.json:1 records 360 seconds, 668354 captured bytes, zero panic/reset markers. console.log lines 480-488 record parent votes, clocks, SMMU, firmware/HFI and power success plus the scoped PASS. CP and Metal remain untested."]
 prediction = { success = "Serial contains GMU firmware/HFI result=0, GMU power handshake result=0, and K60 iOS27 GMU/HFI/power PASS. UI still starts and no SMMU fault, panic or reset occurs.", failure = "Record the first refused ownership, clock, SMMU, firmware or HFI stage. A timeout or skip does not establish GPU execution. CP and Metal cannot pass from this run." }
+
+
+[hardware.a730_cp]
+name = "K60 A730 authenticated CP writeback and fence on iOS 27"
+status = "active"
+why = "GMU/HFI passed gpu1. This stage validates CP/ZAP, IRQ332 ownership and eight hardware writes. Metal publication is a later stage."
+
+[hardware.a730_cp.step.same-model]
+done = true
+evidence = ["docs/research/gpu/FLIGHT-CARD-20261119k.md:1 records historical A730 execution on K60; ../../evidence/gpu1-gmu-20261217/capture.json:1 records the current iOS 27 GMU test."]
+
+[hardware.a730_cp.step.official]
+done = true
+evidence = ["docs/research/gpu/OFFICIAL-PATH-PLAN.md:1 links the GPU adaptation procedure. Its current command-submission stage requires real ring progress, fence completion and correct data."]
+
+[hardware.a730_cp.step.decompile]
+done = true
+evidence = ["../../evidence/gpu-inputs-20261217/live-fdt.dts:149 reserves 0x8b91a000/0x2000 for GPU microcode. The same FDT records A730 chip 0x7030002, IRQ300 and GPU SMMU nodes.", "../../evidence/gpu-inputs-20261217/manifest.json:1 records actual GMU/SQE/ZAP firmware hashes."]
+
+[hardware.a730_cp.step.wide]
+done = true
+evidence = ["drivers/PongAdreno/PongAdrenoCp.cpp:1 contains the SM8475 implementation, measured A730 profile and nonsecure bootstrap used by the historical K60 driver. Current A740/AdrenoMetal uses ABI v2, while this isolated test still uses the existing A730 internal interfaces."]
+
+[hardware.a730_cp.step.plan]
+done = true
+evidence = ["scripts/build-k60-gpu-probe.py:1 selects CP hardware sources, checks eight distinct GPU-written words and real matching fences, then unmaps only after completion. Failure retains uncertain resources. Existing GOP presentation remains the UI output."]
+
+[hardware.a730_cp.step.deep]
+done = true
+evidence = ["drivers/PongAdreno/PongAdrenoCp.cpp:199 checks ZAP ownership before PAS13 authentication. The probe additionally verifies that the actual XNU physical window excludes the measured reserved region.", "drivers/PongAdreno/PongAdrenoCp.cpp:1 orders native4K tables, SQE, secure bootstrap, ZAP, nonsecure write, IRQ registration and the test callback. The probe does not use the legacy accelerator class."]
+
+[hardware.a730_cp.step.verify]
+done = true
+evidence = ["../../evidence/gpu-inputs-20261217/cp-archive-report.json:1 records 30 compiled objects and five real firmware images.", "../../evidence/gpu-inputs-20261217/cp-link-check.json:1 records zero unresolved symbols against gpu1. Hardware execution remains pending."]
+
+[hardware.a730_cp.step.device]
+done = false
+prediction = { success = "PAS13/ZAP succeeds, CP bootstrap drains, IRQ332 owner registers, all eight CP writeback records have rc=0, expected equals actual and observed fence reaches the issued fence, followed by CP writeback/fence PASS. No SMMU fault, panic or reset.", failure = "Record the first failed ownership, SQE, ZAP, CP bootstrap, IRQ, writeback or cleanup stage. A failure or skipped stage establishes no rendering or Metal support." }

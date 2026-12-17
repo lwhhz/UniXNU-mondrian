@@ -318,7 +318,12 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
     }
     /* Sheng reserves the user BO pool before fragmentation. Pong has a
      * smaller boot memory window: start at 256MiB, halve on allocation failure. */
-    unsigned pool=256;PE_parse_boot_argn("pong_gpu_pool_mib",&pool,sizeof(pool));
+#if defined(K60_GPU_HW_ONLY)
+    unsigned pool=0;
+#else
+    unsigned pool=256;
+#endif
+    PE_parse_boot_argn("pong_gpu_pool_mib",&pool,sizeof(pool));
     if(pool>256)pool=256;
     for(unsigned mib=pool;mib>=16;mib>>=1)
         if(!NativeAdrenoMemory::reservePool(gpu->output_bits,size_t(mib)<<20))break;
