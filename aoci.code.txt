@@ -934,6 +934,7 @@ build-userdata.py[PB5S]: F:从本地抓取的 20G81 磁盘组装 Pong SHNGROOT u
 build-window-probe-local.py[PB5S]: F:构建严格对齐的 MMU-off 探针，保留已合格固件；模板 Android v4 kernel/DTB/firmware/签名字节不变，只换诊断 FAT ramdisk。 | R:code:scripts/build-window-probe.py | A:探针构建 | S:探针 text 必须塞进保留区，否则失败；不连手机。
 build-window-probe.py[PB4T]: F:用自有 MMU-off 诊断内核走真实 DarwinBoot handoff，验证 loader 交接。 | R:code:probes/window-entry.S | A:handoff 测试 | S:诊断镜像不是 XNU，不作产品运行证据。
 build-xnu-4k-baseline.sh[PB7L]: F:16.6.1 专用 XNU 构建器：MACHINE_CONFIGS=PONG、Sleep/wifi/thermal hook 与全部 K60 归档；12377 树不能用（installhdrs 报 Unsupported CURRENT_MACHINE_CONFIG PONG）。 | R:code:scripts/build-xnu-generic.sh | A:16 线构建 | S:绝不用于 27 线；owner boot metadata 需要真实认证的 root/cache 启动。
+build-k60-gpu-probe.py[PB7L]: F:从 iOS 27 编译记录构建 K60 A730 GMU/HFI 探针。 | R:code:drivers/PongAdreno/PongAdrenoPlatform.cpp,code:scripts/build-k60-input-archive.py | A:--tree, --source, --firmware, --check-only | S:GMU-only 阶段不编译旧 20G81 加速器，不宣称 CP 或 Metal 已验证。
 build-xnu-generic.sh[PB7L]: F:UniXNU 通用内核构建器的逐字副本（framework 4eaf2b9），改名避免 device 的 build-xnu-4k-baseline.sh 遮蔽。 | R:code:scripts/build-xnu-4k-baseline.sh | A:27 线构建 | S:刷新只能跑 refresh-xnu-generic.py，禁止手改。
 capture-k60-usblog.ps1[PB5S]: F:K60 CDC-ACM 控制台唯一属主：boot 前写 readiness，区分端口未出现/打开失败/零字节/截断。 | R:code:docs/engineering/BOOT-PROCEDURE.md | A:串口采集 | S:只能有一个 collector；named mutex 忙即 rc=3 退出。
 check-120hz-log.py[PG6M]: F:按预注册的 120Hz 飞行判据判读 K60 控制台日志；静态侧是 check-panel-timing.py，本脚本证明启动后确有 11 包 timing@2、首 GPU 帧触发、active-INTF vsync_count 更新。 | R:code:docs/plans/120HZ-PORT-PLAN.md | A:日志判读 | S:判据必须先注册；缺行不是通过。

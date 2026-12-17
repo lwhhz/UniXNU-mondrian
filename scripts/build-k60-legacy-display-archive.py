@@ -111,7 +111,9 @@ def defer_mod_init(obj_path: Path) -> None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tree", default=".")
-    tree = Path(ap.parse_args().tree).resolve()
+    ap.add_argument("--gpu-probe", action="store_true")
+    args = ap.parse_args()
+    tree = Path(args.tree).resolve()
     scripts = tree / "scripts"
     out = tree / "build/native-legacy-display"
     out.mkdir(parents=True, exist_ok=True)
@@ -225,6 +227,12 @@ def main():
     if archive.exists():
         archive.unlink()
     run(["llvm-ar", "rcs", str(archive), *[str(o) for o in sorted(out.glob("*.o"))]], env=env)
+    if args.gpu_probe:
+        run([sys.executable, scripts / "build-k60-gpu-probe.py", "--tree", tree], env=env)
+        probe_objects = sorted((tree / "build/k60-gpu-probe").glob("*.o"))
+        if not probe_objects:
+            raise SystemExit("GPU probe produced no objects")
+        run(["llvm-ar", "rcs", str(archive), *map(str, probe_objects)], env=env)
     shutil.copyfile(archive, out / "libNativeLegacyDisplay.late.a")
     run([sys.executable, scripts / "write-display-report.py", tree], env=env)
 

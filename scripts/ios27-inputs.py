@@ -293,12 +293,15 @@ def kernel_lines(args) -> list[str]:
 	lines.append(file_line('conf-files-hook', device / 'scripts' / 'k60-conf-files-hook.py'))
 	# Board-owned display/input archives are built from these sources. A
 	# source edit must move the kernel key even when patches/board.toml do not.
-	for directory in ('package/display-abi', 'package/input-abi'):
+	for directory in ('package/display-abi', 'package/input-abi', 'drivers/PongAdreno'):
 		lines.append(line(f'board-owned:{directory}',
 			tree_digest(device / directory, ('.c', '.cpp', '.h', '.json', '.S'))))
 	for name in ('build-k60-legacy-display-archive.py', 'build-k60-input-archive.py',
-	             'build-k60-driver.sh', 'write-display-report.py'):
+	             'build-k60-driver.sh', 'write-display-report.py', 'build-k60-gpu-probe.py'):
 		lines.append(file_line(f'board-owned-tool:{name}', device / 'scripts' / name))
+	firmware = pathlib.Path(os.environ.get('K60_GPU_FIRMWARE_DIR',
+	                                      '/opt/k60/project/Work/firmware/k60-gpu'))
+	lines.append(file_line('gpu-gmu-firmware', firmware / 'gmu_gen70000.bin'))
 	return lines
 
 

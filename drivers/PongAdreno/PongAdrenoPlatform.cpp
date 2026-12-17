@@ -16,7 +16,9 @@
 #include "PongAdrenoClocks.h"
 #include "PongAdrenoSmmu.h"
 #include "PongAdrenoRegisters.h"
+#if !defined(K60_GPU_GMU_ONLY)
 #include "PongAdrenoCp.h"
+#endif
 #include "PongAdrenoPower.h"
 
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
@@ -49,7 +51,12 @@ static void record(const char *phase,unsigned result,uint64_t a=0,uint64_t b=0)
 {
     char text[240];int n=snprintf(text,sizeof(text),
         "PONG ADRENO: %s result=%u a=0x%llx b=0x%llx\n",phase,result,a,b);
-    if(n>0){IOLog("%s",text);pong_ramoops_diagnostic_write(text,n<(int)sizeof(text)?n:(int)sizeof(text)-1);}
+    if(n>0) {
+        IOLog("%s",text);
+#if !defined(K60_GPU_GMU_ONLY)
+        pong_ramoops_diagnostic_write(text,n<(int)sizeof(text)?n:(int)sizeof(text)-1);
+#endif
+    }
 }
 static bool map(Mapping &m,uint64_t physical,size_t bytes)
 {
@@ -528,9 +535,11 @@ static void run(void *,wait_result_t)
     uint32_t reset=rd(windows[PongGpuGmu],GEN7_GMU_CM3_SYSRESET*4-0x68000);
     if(reset!=1){record("SKIP CM3 not held in reset",1,reset);return;}
     if(!start_smmu()){record("FAIL GMU SMMU ownership/configuration",1);return;}
+#if !defined(K60_GPU_GMU_ONLY)
     PongCpOps cp={{nullptr,cp_write,cp_read,barrier},smmu_io,record};
     auto prepared=PongAdrenoCpPrepare(&cp);
     if(prepared){record("FAIL GPU context preparation",prepared);return;}
+#endif
     gmu.io={nullptr,healthy,gpu_read,gpu_write,barrier,publish,now,wait};
     PongGpuGmuConfig gc={PongAdrenoChipId,PongAdrenoGmuFirmware,PongAdrenoGmuFirmwareBytes,
         {reinterpret_cast<volatile uint32_t *>(cache.cpu),cache.bytes,0x4000},
@@ -543,6 +552,9 @@ static void run(void *,wait_result_t)
     PongGpuPowerResult pr={};auto ps=PongAdrenoGmuStartPower(&gmu,&inputs,&pr);
     record("GMU power handshake",ps,(uint64_t(pr.command)<<32)|pr.firmware_error,pr.acknowledged);
     if(ps)return;
+#if defined(K60_GPU_GMU_ONLY)
+    record("K60 iOS27 GMU/HFI/power PASS; CP untested",0,gr.core_version,gr.hfi_version);
+#else
     auto cp_status=PongAdrenoCpStart(&gmu);
     record("CP/user-client startup",cp_status,gr.core_version,gr.hfi_version);
     if(!cp_status) {
@@ -571,6 +583,7 @@ static void run(void *,wait_result_t)
      * the GPU is live, so a probe enables it with pong_gpu_dcvs=1. A failed CP
      * start has no session to vote in. */
     if(!cp_status)pong_adreno_dcvs_start();
+#endif
 }
 static void worker(void *parameter,wait_result_t result)
 {
