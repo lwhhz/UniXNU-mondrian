@@ -74,9 +74,10 @@ def main():
         helper.compile_record(tree, src, out / (Path(name).name + ".o"),
                               record, env, extra, c_mode=True)
         inputs[str(src)] = hashlib.sha256(src.read_bytes()).hexdigest()
-    src = source / "PongAdrenoPlatform.cpp"
-    helper.compile_record(tree, src, out / "PongAdrenoPlatform.o", record, env, extra)
-    inputs[str(src)] = hashlib.sha256(src.read_bytes()).hexdigest()
+    for name in ("PongAdrenoPlatform", "submit/NativeAdrenoCpu"):
+        src = source / (name + ".cpp")
+        helper.compile_record(tree, src, out / (Path(name).name + ".o"), record, env, extra)
+        inputs[str(src)] = hashlib.sha256(src.read_bytes()).hexdigest()
     if args.check_only:
         print("K60 GPU source-ABI compilation passed; firmware and hardware untested")
         return

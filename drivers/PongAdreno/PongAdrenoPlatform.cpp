@@ -16,6 +16,7 @@
 #include "PongAdrenoClocks.h"
 #include "PongAdrenoSmmu.h"
 #include "PongAdrenoRegisters.h"
+#include "submit/NativeAdrenoMemory.h"
 #if !defined(K60_GPU_GMU_ONLY)
 #include "PongAdrenoCp.h"
 #endif
