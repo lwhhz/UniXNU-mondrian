@@ -426,5 +426,6 @@ done = true
 evidence = ["../../evidence/gpu-inputs-20261217/archive-report.json:1 records real firmware b2d3f0e2a98f, arm64e iOS 27 compilation and 17 archive members.", "../../evidence/gpu-inputs-20261217/link-check.json:1 records zero unresolved symbols against the fps2 kernel. This verifies linkage, not hardware execution."]
 
 [hardware.a730_gmu.step.device]
-done = false
+done = true
+evidence = ["../../evidence/gpu1-gmu-20261217/capture.json:1 records 360 seconds, 668354 captured bytes, zero panic/reset markers. console.log lines 480-488 record parent votes, clocks, SMMU, firmware/HFI and power success plus the scoped PASS. CP and Metal remain untested."]
 prediction = { success = "Serial contains GMU firmware/HFI result=0, GMU power handshake result=0, and K60 iOS27 GMU/HFI/power PASS. UI still starts and no SMMU fault, panic or reset occurs.", failure = "Record the first refused ownership, clock, SMMU, firmware or HFI stage. A timeout or skip does not establish GPU execution. CP and Metal cannot pass from this run." }

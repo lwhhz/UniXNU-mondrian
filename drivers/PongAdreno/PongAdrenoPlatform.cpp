@@ -557,7 +557,11 @@ static void run(void *,wait_result_t)
     record("K60 iOS27 GMU/HFI/power PASS; CP untested",0,gr.core_version,gr.hfi_version);
 #else
     auto cp_status=PongAdrenoCpStart(&gmu);
+#if defined(K60_GPU_HW_ONLY)
+    record("CP hardware self-test",cp_status,gr.core_version,gr.hfi_version);
+#else
     record("CP/user-client startup",cp_status,gr.core_version,gr.hfi_version);
+#endif
     if(!cp_status) {
         /* The startup vote asks for one GPU level and never revisits it, so a boot
          * runs at whatever the device tree's initial-pwrlevel said regardless of the
@@ -578,8 +582,13 @@ static void run(void *,wait_result_t)
         (uint64_t(rd(windows[PongGpuClock],4))<<32)|rd(windows[PongGpuClock],0x1004));
     /* One explicit verdict so no reader has to infer the outcome from a banner
      * or from the last stage that happened to print (P-164). */
+#if defined(K60_GPU_HW_ONLY)
+    record(cp_status ? "CP hardware test FAILED" : "CP hardware test COMPLETE",
+           cp_status, gr.core_version, gr.hfi_version);
+#else
     record(cp_status?"startup FAILED at CP/user-client":"startup COMPLETE; hardware armed",
         cp_status,gr.core_version,gr.hfi_version);
+#endif
     /* Runtime DCVS is opt-in: it votes HFI and rewrites the GMU counter while
      * the GPU is live, so a probe enables it with pong_gpu_dcvs=1. A failed CP
      * start has no session to vote in. */

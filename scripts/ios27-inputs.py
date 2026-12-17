@@ -301,7 +301,8 @@ def kernel_lines(args) -> list[str]:
 		lines.append(file_line(f'board-owned-tool:{name}', device / 'scripts' / name))
 	firmware = pathlib.Path(os.environ.get('K60_GPU_FIRMWARE_DIR',
 	                                      '/opt/k60/project/build/firmware/k60-gpu'))
-	lines.append(file_line('gpu-gmu-firmware', firmware / 'gmu_gen70000.bin'))
+	for name in ('gmu_gen70000.bin', 'a730_sqe.fw', 'a730_zap.mdt', 'a730_zap.b01', 'a730_zap.b02'):
+		lines.append(file_line(f'gpu-firmware:{name}', firmware / name))
 	return lines
 
 
