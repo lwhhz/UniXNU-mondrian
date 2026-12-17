@@ -390,3 +390,41 @@ recorded_at = "2026-11-22T03:05:00"
 done = false
 prediction = { success = "第 1 次启动固件打印 RAMOOPS: no signature（读数器被调度、窗口可读、窗口为空）；随后第 2 次启动（不复位）打印 RAMOOPS: sig ok 与环形缓冲首尾文本，且文本里出现内核自己写的第一行。", failure = "第 1 次就打印 sig ok 说明窗口里是上一轮的残留而本轮没重写；第 2 次仍是 no signature 说明内核没有执行到 pong_ramoops_console_init（此时才轮到查控制台初始化顺序，而不是查补丁有没有编进去）。" }
 note = "两次启动都只 fastboot boot；第 2 次之前不得断电或进 Android，否则 DRAM 内容丢失，读数器读到的是空窗口。"
+
+
+[hardware.a730_gmu]
+name = "K60 A730 GMU/HFI/power probe on iOS 27"
+status = "active"
+why = "Scope is GMU firmware, HFI and power handshake. CP, GPU rendering and Metal remain unverified."
+
+[hardware.a730_gmu.step.same_model]
+done = true
+evidence = ["docs/research/gpu/FLIGHT-CARD-20261119k.md:1 records historical K60 A730 GMU votes and explicit limits of those samples.", "../../evidence/gpu-inputs-20261217/manifest.json:1 records current-device firmware hashes and the live FDT identity."]
+
+[hardware.a730_gmu.step.official]
+done = true
+evidence = ["docs/research/gpu/OFFICIAL-PATH-PLAN.md:1 links the GPU adaptation procedure. Current https://unixnu.com/porting/gpu requires GMU/HFI response before command submission. The probe implements only that first hardware stage."]
+
+[hardware.a730_gmu.step.decompile]
+done = true
+evidence = ["../../evidence/gpu-inputs-20261217/live-fdt.dts:18757 records Adreno730v3/chip 0x7030002 and register windows; GMU at line 19007 has SID 5/mask 0x400.", "../../evidence/gpu-inputs-20261217/manifest.json:1 records five real vendor firmware files read from e91fb0f."]
+
+[hardware.a730_gmu.step.wide]
+done = true
+evidence = ["drivers/PongAdreno/PongAdrenoClocks.c:1 identifies SM8475 clock and GDSC facts from Nothing's matching GPUCC/GCC and live DT.", "drivers/PongAdreno/PongAdrenoPlatform.cpp:1 implements the K60 DRV2/TCS3 lease and shares the RPMh mutex with touch."]
+
+[hardware.a730_gmu.step.plan]
+done = true
+evidence = ["scripts/build-k60-gpu-probe.py:1 builds only GMU support against current iOS 27 compile records. Firmware and the source ABI are checked before a serial-captured boot. Success requires explicit firmware/HFI and power acknowledgements; CP and rendering are later stages."]
+
+[hardware.a730_gmu.step.deep]
+done = true
+evidence = ["drivers/PongAdreno/PongAdrenoPlatform.cpp:402 checks stream/context ownership before programming the GMU SMMU. Shared HFI pages use the actual cache-maintenance implementation.", "drivers/PongAdreno/PongAdrenoGmu.c:1 retains the measured A730 windows and bounded hardware state machine; the old 20G81 accelerator is excluded from this probe."]
+
+[hardware.a730_gmu.step.verify]
+done = true
+evidence = ["../../evidence/gpu-inputs-20261217/archive-report.json:1 records real firmware b2d3f0e2a98f, arm64e iOS 27 compilation and 17 archive members.", "../../evidence/gpu-inputs-20261217/link-check.json:1 records zero unresolved symbols against the fps2 kernel. This verifies linkage, not hardware execution."]
+
+[hardware.a730_gmu.step.device]
+done = false
+prediction = { success = "Serial contains GMU firmware/HFI result=0, GMU power handshake result=0, and K60 iOS27 GMU/HFI/power PASS. UI still starts and no SMMU fault, panic or reset occurs.", failure = "Record the first refused ownership, clock, SMMU, firmware or HFI stage. A timeout or skip does not establish GPU execution. CP and Metal cannot pass from this run." }
