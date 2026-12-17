@@ -83,10 +83,70 @@ static bool g_scanout_claimed = false;
 static IOService *g_provider = nullptr;
 static IOService *g_display = nullptr;
 
+// The display work loop writes cumulative counters. The heartbeat reads them
+// atomically so timing never logs or takes a lock in the pixel-copy path.
+static uint64_t k60_copy_count, k60_copy_us, k60_copy_bytes, k60_copy_max_us;
+static uint64_t k60_copy_over_16ms, k60_copy_over_33ms, k60_copy_over_100ms;
+static uint64_t k60_present_count, k60_present_last, k60_present_max_gap_us;
+
+static uint64_t k60_display_clock(void) {
+    uint64_t ticks;
+    __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(ticks));
+    return ticks;
+}
+
+static uint64_t k60_display_microseconds(uint64_t ticks) {
+    uint64_t frequency;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    return ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency;
+}
+
+static void k60_display_maximum(uint64_t *counter, uint64_t value) {
+    uint64_t previous = __atomic_load_n(counter, __ATOMIC_RELAXED);
+    while (previous < value &&
+           !__atomic_compare_exchange_n(counter, &previous, value, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+static void k60_display_performance(void) {
+    static uint64_t previous_time, previous_copies, previous_us, previous_bytes;
+    static uint64_t previous_presents, previous_16ms, previous_33ms, previous_100ms;
+    const uint64_t now = k60_display_clock();
+    const uint64_t elapsed_us = previous_time ? k60_display_microseconds(now - previous_time) : 0;
+    const uint64_t copies = __atomic_load_n(&k60_copy_count, __ATOMIC_RELAXED);
+    const uint64_t copy_us = __atomic_load_n(&k60_copy_us, __ATOMIC_RELAXED);
+    const uint64_t bytes = __atomic_load_n(&k60_copy_bytes, __ATOMIC_RELAXED);
+    const uint64_t presents = __atomic_load_n(&k60_present_count, __ATOMIC_RELAXED);
+    const uint64_t over16 = __atomic_load_n(&k60_copy_over_16ms, __ATOMIC_RELAXED);
+    const uint64_t over33 = __atomic_load_n(&k60_copy_over_33ms, __ATOMIC_RELAXED);
+    const uint64_t over100 = __atomic_load_n(&k60_copy_over_100ms, __ATOMIC_RELAXED);
+    const uint64_t count = copies - previous_copies;
+    const uint64_t maximum = __atomic_exchange_n(&k60_copy_max_us, 0, __ATOMIC_RELAXED);
+    const uint64_t gap = __atomic_exchange_n(&k60_present_max_gap_us, 0, __ATOMIC_RELAXED);
+    if (elapsed_us) {
+        // Completed CPU transfers measure submissions to the GOP memory, not panel vblank.
+        printf("K60-PERF: window_us=%llu presents=%llu fps_milli=%llu copies=%llu copy_mean_us=%llu copy_max_us=%llu copy_bytes=%llu over16=%llu over33=%llu over100=%llu present_max_gap_us=%llu\n",
+               elapsed_us, presents - previous_presents,
+               (presents - previous_presents) * 1000000000 / elapsed_us,
+               count, count ? (copy_us - previous_us) / count : 0, maximum,
+               bytes - previous_bytes, over16 - previous_16ms, over33 - previous_33ms,
+               over100 - previous_100ms, gap);
+    }
+    previous_time = now;
+    previous_copies = copies;
+    previous_us = copy_us;
+    previous_bytes = bytes;
+    previous_presents = presents;
+    previous_16ms = over16;
+    previous_33ms = over33;
+    previous_100ms = over100;
+}
+
 static void k60_disp_heartbeat_thread(void *arg, wait_result_t wres) {
     (void)arg; (void)wres;
     for (unsigned tick = 1; ; ++tick) {
         IOSleep(15000);
+        k60_display_performance();
         uint32_t req = 0, pwr = 0;
         const void *hd = nullptr, *vsc = nullptr;
         if (g_display) {
@@ -365,6 +425,13 @@ bool native_legacy_prepare_scanout(void) {
 void native_legacy_transfer_observed(IOReturn status, const void *req, uint64_t bytes) {
     k60_disp_transfers = k60_disp_transfers + 1;
     k60_disp_last_xfer_rc = (uint32_t)status;
+    if (status == kIOReturnSuccess) {
+        const uint64_t now = k60_display_clock();
+        const uint64_t previous = __atomic_exchange_n(&k60_present_last, now, __ATOMIC_RELAXED);
+        if (previous) k60_display_maximum(&k60_present_max_gap_us,
+                                         k60_display_microseconds(now - previous));
+        __atomic_fetch_add(&k60_present_count, 1, __ATOMIC_RELAXED);
+    }
     if (k60_disp_transfers <= 5 || status != kIOReturnSuccess) {
         printf("K60-DISP: transfer #%u status=0x%x req=%p bytes=%llu\n",
                (unsigned)k60_disp_transfers, (unsigned)status, req, (unsigned long long)bytes);
@@ -372,7 +439,14 @@ void native_legacy_transfer_observed(IOReturn status, const void *req, uint64_t 
 }
 
 void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes) {
-    (void)ticks; (void)bytes;
+    const uint64_t microseconds = k60_display_microseconds(ticks);
+    __atomic_fetch_add(&k60_copy_us, microseconds, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&k60_copy_bytes, bytes, __ATOMIC_RELAXED);
+    if (microseconds > 16667) __atomic_fetch_add(&k60_copy_over_16ms, 1, __ATOMIC_RELAXED);
+    if (microseconds > 33333) __atomic_fetch_add(&k60_copy_over_33ms, 1, __ATOMIC_RELAXED);
+    if (microseconds > 100000) __atomic_fetch_add(&k60_copy_over_100ms, 1, __ATOMIC_RELAXED);
+    k60_display_maximum(&k60_copy_max_us, microseconds);
+    __atomic_fetch_add(&k60_copy_count, 1, __ATOMIC_RELAXED);
 }
 
 void native_legacy_retirement_observed(IOService *disp) {
