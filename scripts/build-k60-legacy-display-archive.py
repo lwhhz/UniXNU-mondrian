@@ -139,6 +139,24 @@ def main():
     elif new_req not in nld_txt:
         raise SystemExit(f"Unexpected announcePoweredByFirmware() body in {nld_src}")
 
+    # The firmware framebuffer is reserved RAM. K60 chooses its mapping policy
+    # in the board probe so the baseline remains selectable by boot argument.
+    nld_txt = nld_src.read_text(encoding="utf-8")
+    old_mapping = "provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache)"
+    new_mapping = "provider->mapDeviceMemoryWithIndex(0,native_legacy_scanout_cache_mode())"
+    declaration = 'extern "C" IOOptionBits native_legacy_scanout_cache_mode(void);\n'
+    if old_mapping in nld_txt:
+        if nld_txt.count(old_mapping) != 1:
+            raise SystemExit("Expected exactly one GOP framebuffer mapping")
+        nld_txt = nld_txt.replace(old_mapping, new_mapping)
+        hook = 'extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);'
+        if nld_txt.count(hook) != 1:
+            raise SystemExit("GOP display observation interface changed")
+        nld_txt = nld_txt.replace(hook, hook + "\n" + declaration)
+        nld_src.write_text(nld_txt, encoding="utf-8")
+    elif new_mapping not in nld_txt or declaration not in nld_txt:
+        raise SystemExit("Unexpected GOP framebuffer mapping policy")
+
     env = {**os.environ, "UNIXNU_XNU_ARCH": "arm64e", "UNIXNU_IOS_VERSION": "27.0",
            "PYTHONPATH": str(scripts)}
     run([sys.executable, scripts / "gen-legacy-display-abi.py"], env=env)

@@ -413,6 +413,15 @@ void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32
     }
 }
 
+IOOptionBits native_legacy_scanout_cache_mode(void) {
+    unsigned write_combine = 0;
+    PE_parse_boot_argn("k60_fb_wc", &write_combine, sizeof(write_combine));
+    IOOptionBits mode = write_combine == 1 ? kIOMapWriteCombineCache : kIOMapInhibitCache;
+    printf("K60-DISP: GOP cache mode=0x%x write_combine=%u\n",
+           (unsigned)mode, write_combine == 1);
+    return mode;
+}
+
 bool native_legacy_prepare_scanout(void) {
     if (!g_scanout_claimed) {
         g_scanout_claimed = true;
