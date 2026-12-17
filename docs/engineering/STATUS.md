@@ -11,6 +11,7 @@
 
 - **已到稳定锁屏。** 2026-12-11 的 Stage 0 让内核过 `bsd_init` 到 root wait；之后挂载 APFS、起 launchd/SpringBoard。12-15 的 `arkp3` 上机跑到 630 秒：`xfer=1700`，`BLS TSM/CB_DM watchdog` 0 次，`mobileactivationd` 异常 0 次，SpringBoard / backboardd 各只启动 1 次；用户目视确认锁屏稳定、不循环重启。
 - **显示栈。** GopFramebuffer + NativeLegacyDisplay 持续出帧（软件合成），这是 27 线当前通到 UI 的路径。
+- **帧率优化首轮真机对比（2026-12-17）。** `fps1-baseline` 的 107 次整屏复制平均 99.978 ms、最长 190.128 ms，活跃的 15 秒窗口最高 4.266 次传输/秒。用户反馈几乎无法操作。恢复 `native_legacy_copy_timing_observed` 统计后，`b6755a78` 将保留 RAM 中的 GOP 映射改为可通过 `k60_fb_wc=1` 选择的写合并方式，分辨率及复制算法保持相同。`fps2-wcomb` 记录 3601 次复制，平均 2.912 ms、最长 4.736 ms，所有复制均小于 16.667 ms，活跃窗口最高 23.198 次传输/秒。480 秒串口采集完成，未记录 panic 或复位。该计数是 CPU 完成 GOP 内存传输的速率，无法证明面板实际刷新率或持续 30/60 FPS。帧间仍出现约 3 秒间隔，后台服务大量重复启动的影响待查，画面与交互效果等待用户确认。基线镜像 `build/artifacts/phase2-fps1-baseline-20261217-181723/boot.img`，优化镜像 `build/artifacts/phase2-fps2-wcomb-20261217-182711/boot.img`；对应证据为工作区 `evidence/fps1-baseline-20261217/` 和 `evidence/fps2-wcomb-20261217/`。
 - **背光。** AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布，CoreBrightness 能识别并发亮度请求（`arkp3` 24 次）。`blreal2` 自动测试里，用户目视确认 `0x51` 变暗、`0x28→0x10` 真面板睡眠、`0x11→0x29` 亮回。
 - **亮度调节仍未通（已暂停）。** `blreal3` 的 301 次 `0x51` 写入全部 `rc=0`、`dsi_failures=0`，但屏幕肉眼不变暗；`blreal4` 每次更新重发 `0x11/0x29` 的实验（`63e354e3`）同样无效，已回退到 `b886960a`，实验提交留在本地分支 `archive/blreal4-wake-experiment`（未推送）。
 - **触摸已进行真机测试（2026-12-17）。** `touch1` 完成 Goodix GT9916R 初始化并采集到坐标，`AppleUserHIDEventDriver` 打开 HID 设备后串口断开。现场照片记录了 `OSAction::SetAbortedHandler → _Block_copy` 的内核数据访问异常，故障指令将带签名的 block descriptor 直接当作地址解引用。
