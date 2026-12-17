@@ -397,7 +397,7 @@ name = "K60 A730 GMU/HFI/power probe on iOS 27"
 status = "active"
 why = "Scope is GMU firmware, HFI and power handshake. CP, GPU rendering and Metal remain unverified."
 
-[hardware.a730_gmu.step.same_model]
+[hardware.a730_gmu.step.same-model]
 done = true
 evidence = ["docs/research/gpu/FLIGHT-CARD-20261119k.md:1 records historical K60 A730 GMU votes and explicit limits of those samples.", "../../evidence/gpu-inputs-20261217/manifest.json:1 records current-device firmware hashes and the live FDT identity."]
 
