@@ -365,3 +365,6 @@ armcpu-sleep-hook.patch
 # landed.  Log every data_ark.plist open (and mobileactivationd Library/internal
 # mkdir) to see which system-container path the daemon actually uses.
 0613-k60-ark-open-probe.patch
+
+# Use the 24A446 arm64e Blocks ABI for local XNU and prelinked drivers.
+0614-k60-signed-block-descriptors.patch
