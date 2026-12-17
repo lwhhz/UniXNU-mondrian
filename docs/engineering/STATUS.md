@@ -14,7 +14,7 @@
 - **背光。** AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布，CoreBrightness 能识别并发亮度请求（`arkp3` 24 次）。`blreal2` 自动测试里，用户目视确认 `0x51` 变暗、`0x28→0x10` 真面板睡眠、`0x11→0x29` 亮回。
 - **亮度调节仍未通（已暂停）。** `blreal3` 的 301 次 `0x51` 写入全部 `rc=0`、`dsi_failures=0`，但屏幕肉眼不变暗；`blreal4` 每次更新重发 `0x11/0x29` 的实验（`63e354e3`）同样无效，已回退到 `b886960a`，实验提交留在本地分支 `archive/blreal4-wake-experiment`（未推送）。
 - **触摸已进行真机测试（2026-12-17）。** `touch1` 完成 Goodix GT9916R 初始化并采集到坐标，`AppleUserHIDEventDriver` 打开 HID 设备后串口断开。现场照片记录了 `OSAction::SetAbortedHandler → _Block_copy` 的内核数据访问异常，故障指令将带签名的 block descriptor 直接当作地址解引用。
-- **`touch2-blocks` 已越过该崩溃点。** `84cdf45e` 为 arm64e 启用 block descriptor 认证和重签名。真机串口记录到 SpringBoard 和 backboardd 启动、触控 HID 设备打开后仍有持续输出，320 秒串口采集窗口内未出现 panic 或复位。镜像位于 `build/artifacts/phase2-touch2-blocks-20261217-175142/boot.img`，证据位于工作区的 `evidence/touch2-blocks-20261217/console.log`。点按、滑动、多指及边缘手势仍待验证。
+- **`touch2-blocks` 通过单指触控真机验证。** `84cdf45e` 为 arm64e 启用 block descriptor 认证和重签名。真机串口记录到 SpringBoard 和 backboardd 启动、HID 设备打开后仍有持续输出。320 秒启动采集及随后 90 秒续采期间均未记录到 panic 或复位。用户确认可以上滑进入主界面，并点按打开设置。续采记录到 Goodix 连续坐标，也有 4 次报头校验失败。多指和其他系统边缘手势仍待验证。镜像位于 `build/artifacts/phase2-touch2-blocks-20261217-175142/boot.img`，两轮串口日志位于工作区的 `evidence/touch2-blocks-20261217/console.log` 和 `evidence/touch2-blocks-20261217-gestures/console.log`。
 - **其余硬件。** 物理按键、GPU/Metal、热、WiFi、蓝牙、音频/电池、蜂窝、相机等 27 线仍未做或未验证。`docs/research/EIGHT-STEPS-27.toml` 是 11 月的研究账本（不含显示和触摸），无法反映当前进度。
 - **构建注意。** `scripts/ios27-inputs.py` 的 kernel key 尚未覆盖 `package/display-abi/` 的新源文件；改这些文件后需 `K60_FORCE_KERNEL=1`。`0613` 仍是诊断形态（带 `K60-ARK` 高频日志）。
 
