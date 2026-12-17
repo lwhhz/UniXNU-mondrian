@@ -300,7 +300,7 @@ def kernel_lines(args) -> list[str]:
 	             'build-k60-driver.sh', 'write-display-report.py', 'build-k60-gpu-probe.py'):
 		lines.append(file_line(f'board-owned-tool:{name}', device / 'scripts' / name))
 	firmware = pathlib.Path(os.environ.get('K60_GPU_FIRMWARE_DIR',
-	                                      '/opt/k60/project/Work/firmware/k60-gpu'))
+	                                      '/opt/k60/project/build/firmware/k60-gpu'))
 	lines.append(file_line('gpu-gmu-firmware', firmware / 'gmu_gen70000.bin'))
 	return lines
 

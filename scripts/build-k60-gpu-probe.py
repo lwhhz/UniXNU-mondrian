@@ -50,7 +50,7 @@ def main():
                         default=Path("/opt/k60/project/repos/UniXNU-mondrian"))
     parser.add_argument("--firmware", type=Path,
                         default=Path(os.environ.get("K60_GPU_FIRMWARE_DIR",
-                                                    "/opt/k60/project/Work/firmware/k60-gpu")))
+                                                    "/opt/k60/project/build/firmware/k60-gpu")))
     args = parser.parse_args()
     tree = args.tree.resolve()
     source = args.source.resolve() / "drivers/PongAdreno"
