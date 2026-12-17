@@ -54,7 +54,7 @@ static void record(const char *phase,unsigned result,uint64_t a=0,uint64_t b=0)
         "PONG ADRENO: %s result=%u a=0x%llx b=0x%llx\n",phase,result,a,b);
     if(n>0) {
         IOLog("%s",text);
-#if !defined(K60_GPU_GMU_ONLY)
+#if !defined(K60_GPU_HW_ONLY)
         pong_ramoops_diagnostic_write(text,n<(int)sizeof(text)?n:(int)sizeof(text)-1);
 #endif
     }
@@ -583,7 +583,9 @@ static void run(void *,wait_result_t)
     /* Runtime DCVS is opt-in: it votes HFI and rewrites the GMU counter while
      * the GPU is live, so a probe enables it with pong_gpu_dcvs=1. A failed CP
      * start has no session to vote in. */
+#if !defined(K60_GPU_HW_ONLY)
     if(!cp_status)pong_adreno_dcvs_start();
+#endif
 #endif
 }
 static void worker(void *parameter,wait_result_t result)

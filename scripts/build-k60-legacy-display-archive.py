@@ -112,6 +112,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tree", default=".")
     ap.add_argument("--gpu-probe", action="store_true")
+    ap.add_argument("--gpu-probe-stage", choices=("gmu", "cp"), default="gmu")
     args = ap.parse_args()
     tree = Path(args.tree).resolve()
     scripts = tree / "scripts"
@@ -228,8 +229,10 @@ def main():
         archive.unlink()
     run(["llvm-ar", "rcs", str(archive), *[str(o) for o in sorted(out.glob("*.o"))]], env=env)
     if args.gpu_probe:
-        run([sys.executable, scripts / "build-k60-gpu-probe.py", "--tree", tree], env=env)
-        probe_objects = sorted((tree / "build/k60-gpu-probe").glob("*.o"))
+        run([sys.executable, scripts / "build-k60-gpu-probe.py", "--tree", tree,
+             "--stage", args.gpu_probe_stage], env=env)
+        probe_dir = "k60-gpu-probe-cp" if args.gpu_probe_stage == "cp" else "k60-gpu-probe"
+        probe_objects = sorted((tree / "build" / probe_dir).glob("*.o"))
         if not probe_objects:
             raise SystemExit("GPU probe produced no objects")
         run(["llvm-ar", "rcs", str(archive), *map(str, probe_objects)], env=env)

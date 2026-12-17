@@ -409,5 +409,10 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
         {PongAdrenoChipId,PongAdrenoGmemBytes,0,0x1fffffffff000ULL,0x20000000,0xE0000000,
          PongAdrenoHighestBankBit,6,1,4,NativeAdrenoDeviceClientIova,0},gpu->output_bits,client_healthy};
     note("CP ready; authenticated nonsecure fence",0,fence,ticks);
+#if defined(K60_GPU_HW_ONLY)
+    extern bool k60_gpu_validate_cp(PongCpBackend *);
+    return k60_gpu_validate_cp(&gpu->backend) ? kIOReturnSuccess : kIOReturnIOError;
+#else
     return PongAdrenoPublishClient(&gpu->backend)?kIOReturnSuccess:kIOReturnNoResources;
+#endif
 }
