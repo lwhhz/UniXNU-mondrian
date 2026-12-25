@@ -383,3 +383,5 @@ armcpu-sleep-hook.patch
 # K60 iOS 27 ADSP PAS1 + physical battery (IOPMPowerSource) lifecycle hooks:
 # arm + __KLDDATA blob snapshot in bsd_autoconf(), late release after K60DATA.
 0618-k60-battery-hooks.patch
+
+0620-k60-bt-gpio79-rollback-and-reinit.patch
