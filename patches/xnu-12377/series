@@ -385,3 +385,4 @@ armcpu-sleep-hook.patch
 0618-k60-battery-hooks.patch
 
 0620-k60-bt-gpio79-rollback-and-reinit.patch
+0622-k60-bt-keep-uart-awake.patch
