@@ -48,6 +48,7 @@ armcpu-sleep-hook.patch
 0525-k60-bt-official-boot-args.patch
 0526-k60-bt-runtime-mount.patch
 0527-k60-bt-launchd-cache.patch
+0528-k60-bt-blob-heap-copy.patch
 0530-k60-spi-availability.patch
 # 0531-k60-audio-amp-probe-call.patch is deliberately NOT listed: the kernel link
 # cannot resolve its call site. The call is `extern int pong_audio_amp_probe(void)
@@ -368,3 +369,13 @@ armcpu-sleep-hook.patch
 
 # Use the 24A446 arm64e Blocks ABI for local XNU and prelinked drivers.
 0614-k60-signed-block-descriptors.patch
+
+# Stage signed arm64e Turnip + Step-2 smoke test to /private/var/ngpu and run once.
+0615-k60-step2-runner.patch
+
+# Raise the xsmall CONFIG_VNODES=1024 ceiling to 16384 when RAM >= 1 GiB
+# so vnode jetsam does not thrash continuously under iOS 27 userland.
+0616-k60-vnodes-scale.patch
+
+# Trace non-zero exit reasons for K60FpsBench to diagnose launch crashes.
+0617-k60-fpsbench-exit.patch

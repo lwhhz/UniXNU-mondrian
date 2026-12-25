@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9085,6 +9085,267 @@
+@@ -9085,6 +9085,266 @@
  	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
  	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
  	if (!error) native_owner_data_stage = 4;
@@ -127,7 +127,6 @@
 +			  "<key>com.apple.CommCenter</key><true/>"
 +			  "<key>com.apple.contextstored</key><true/>"
 +			  "<key>com.apple.cameracaptured</key><true/>"
-+			  "<key>com.apple.bluetoothd</key><true/>"
 +			  "<key>com.apple.coreduetd</key><true/>"
 +			  "<key>com.apple.coresymbolicationd</key><true/>"
 +			  "<key>com.apple.analyticsd</key><true/>"
