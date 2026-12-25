@@ -1183,48 +1183,47 @@ goodix_poll(void)
     uint32_t count = 0;
 
     if (!touch_address) return false; /* failed re-identification must not read address zero */
-    if (!goodix_read(touch_address, report, first)) return false;
-    /* Bounded physical acquisition evidence, independent of the IRQ line.
-     * The header is read before any status ACK and no contact is synthesized.
-     * Header only: reading fw_state/diff here raced the status clear and cost
-     * 2 header and 6 contact checksums on yibiya's verified run. */
-    if (observations < 40 && (polls < 4 || !(polls & 127u) || report[0] != last_status)) {
-        printf("goodix: physical poll=%u irq=%u reset=%u avdd=%u header=%02x %02x %02x %02x %02x %02x %02x %02x checksum=%u\n",
-            polls, gpio_get(PIN_INT), gpio_get(PIN_RESET), gpio_get(avdd_gpio),
-            report[0], report[1], report[2], report[3], report[4], report[5], report[6], report[7],
-            goodix_checksum_ok(report, 8));
-        observations++;
-    }
-    polls++;
-    last_status = report[0];
-    if (!report[0]) return true;  /* no event does NOT mean all contacts lifted */
-    if (!report[0]) return true;  /* no event does NOT mean all contacts lifted */
-    if (!goodix_checksum_ok(report, 8)) {
-        if (complaints++ < 8) printf("goodix: invalid report header checksum\n");
-        valid = false;
-    } else {
-        if (report[0] & GOODIX_STATUS_TOUCH) {
-            count = report[2] & 0xf;
-            if (count > GOODIX_MAX_TOUCHES) {
-                valid = false;
-            } else if (count > 2 && !goodix_read(touch_address + first, report + first, 8 * (count - 2))) {
-                /* Linux Berlin continuation starts after the already-read
-                 * 26 bytes, including the first two bytes of contact 3. */
-                valid = false;
-            }
-            if (valid && count && !goodix_checksum_ok(report + 8, 8 * count + 2)) valid = false;
-            if (valid && !goodix_contacts_valid(report + 8, count)) valid = false;
+    for (unsigned attempt = 0; attempt < 3; attempt++) {
+        valid = true;
+        reset = false;
+        count = 0;
+        if (!goodix_read(touch_address, report, first)) return false;
+        if (observations < 40 && (polls < 4 || !(polls & 127u) || report[0] != last_status)) {
+            printf("goodix: physical poll=%u irq=%u reset=%u avdd=%u header=%02x %02x %02x %02x %02x %02x %02x %02x checksum=%u\n",
+                polls, gpio_get(PIN_INT), gpio_get(PIN_RESET), gpio_get(avdd_gpio),
+                report[0], report[1], report[2], report[3], report[4], report[5], report[6], report[7],
+                goodix_checksum_ok(report, 8));
+            observations++;
         }
-        if (report[0] & GOODIX_STATUS_REQUEST) reset = report[2] == GOODIX_REQUEST_RESET;
+        polls++;
+        last_status = report[0];
+        if (!report[0]) return true;  /* no event does NOT mean all contacts lifted */
+        if (!goodix_checksum_ok(report, 8)) {
+            valid = false;
+        } else {
+            if (report[0] & GOODIX_STATUS_TOUCH) {
+                count = report[2] & 0xf;
+                if (count > GOODIX_MAX_TOUCHES) {
+                    valid = false;
+                } else if (count > 2 && !goodix_read(touch_address + first, report + first, 8 * (count - 2))) {
+                    valid = false;
+                }
+                if (valid && count && !goodix_checksum_ok(report + 8, 8 * count + 2)) valid = false;
+                if (valid && !goodix_contacts_valid(report + 8, count)) valid = false;
+            }
+            if (report[0] & GOODIX_STATUS_REQUEST) reset = report[2] == GOODIX_REQUEST_RESET;
+        }
+        if (valid) break;
+        sleep_us(200);
     }
+    if (!valid && complaints++ < 8)
+        printf("goodix: invalid contact report after 3 tries (irq=%u hdr=%02x %02x %02x cnt=%u)\n",
+               gpio_get(PIN_INT), report[0], report[1], report[2], count);
     if (!goodix_write(touch_address, &zero, 1)) {
         if (complaints++ < 8) printf("goodix: report status clear failed\n");
         return false;
     }
-    if (!valid) {
-        if (complaints++ < 8) printf("goodix: invalid contact report (%u contacts)\n", count);
-        return false;
-    }
+    if (!valid) return false;
     if (reset) {
         /* Reset ends all previous physical contacts. Re-identify the ABI
          * before another read; never preserve stuck HID fingers across reset. */
@@ -1351,9 +1350,9 @@ touch_thread(__unused void *parameter, __unused wait_result_t result)
     }
     printf("K60-TOUCH: Berlin-D ready, SPI %#llx reset=%u irq=%u raw axes=%ux%u transport=%s\n",
         se_phys, PIN_RESET, PIN_INT, max_x, max_y, spi_transfer == geni_transfer ? "GENI FIFO" : "GPIO SPI");
-    unsigned idle = 0, failures = 0;
+    unsigned idle = 0, failures = 0, recover_logs = 0;
     for (;;) {
-        if (!gpio_get(PIN_INT) || ++idle >= 10) {
+        if (!gpio_get(PIN_INT) || ++idle >= 4) {
             idle = 0;
             if (goodix_poll()) failures = 0; else failures++;
             if (!touch_address) {
@@ -1361,15 +1360,18 @@ touch_thread(__unused void *parameter, __unused wait_result_t result)
                 printf("K60-TOUCH: controller identity lost after reset; stop input polling\n");
                 break;
             }
-            if (failures >= 8) {
-                /* Only end contacts after a real transport/ABI failure,
-                 * never invent them from a timer or IRQ level. */
+            if (failures >= 24) {
+                /* Recover from sustained SPI/checksum glitches without dropping fingers on brief tears. */
                 goodix_release();
-                printf("K60-TOUCH: repeated real report failure; stop optional input polling\n");
-                break;
+                (void)goodix_write(touch_address, &clear, 1);
+                failures = 0;
+                if (recover_logs < 8) {
+                    recover_logs++;
+                    printf("K60-TOUCH: repeated report failure #%u; cleared status and continuing\n", recover_logs);
+                }
             }
         }
-        sleep_ms(8);
+        sleep_ms(4);
     }
 out:
     thread_terminate(current_thread());

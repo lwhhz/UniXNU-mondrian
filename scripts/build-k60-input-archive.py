@@ -232,6 +232,7 @@ def main():
     # EXPORT_HDRS; the osfmk C record picked libsa/types.h first and redefined
     # daddr_t/dev_t.  Keep the source in C mode but reuse the iokit include order.
     compile_record(tree, abi / "K60GoodixTouch.c", out / "K60GoodixTouch.o", cxx_record, env, c_mode=True)
+    compile_record(tree, abi / "K60Buttons.c", out / "K60Buttons.o", cxx_record, env, c_mode=True)
     compile_record(tree, abi / "K60TouchPower.cpp", out / "K60TouchPower.o", cxx_record, env)
     compile_record(tree, abi / "K60TouchProbe.cpp", out / "K60TouchProbe.o", cxx_record, env)
     compile_record(tree, abi / "K60HidInput.cpp", out / "K60HidInput.o", cxx_record, env,

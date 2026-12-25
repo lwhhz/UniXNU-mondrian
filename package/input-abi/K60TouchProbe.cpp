@@ -19,8 +19,10 @@
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *identifier);
 extern "C" IOService *native_hid_touch_allocate(void);
+extern "C" IOService *native_hid_power_key_allocate(void);
 extern "C" void k60_hid_bind_super_class(const OSMetaClass *meta);
 extern "C" void k60_touch_goodix_start(void);
+extern "C" void k60_buttons_start(void);
 extern "C" uintptr_t const k60_input_init_start[] __asm__("section$start$__DATA$__k60_input_init");
 extern "C" uintptr_t const k60_input_init_end[] __asm__("section$end$__DATA$__k60_input_init");
 
@@ -43,11 +45,7 @@ bool native_hid_input_requested(void)
 	return false;
 }
 
-void native_buttons_set_sink(void (*callback)(void *, uint32_t), void *context)
-{
-	(void)callback;
-	(void)context;
-}
+/* native_buttons_set_sink() is now provided by K60Buttons.c. */
 
 static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth)
 {
@@ -179,6 +177,15 @@ void k60_touch_probe_start(void)
 	if (kernel_thread_start(digitizerPairGuard, device, &thread) == KERN_SUCCESS && thread != THREAD_NULL)
 		thread_deallocate(thread);
 	k60_touch_goodix_start();
+
+	IOService *btnDevice = native_hid_power_key_allocate();
+	bool btnInited = btnDevice && btnDevice->metaCast("IOHIDDevice") && btnDevice->init();
+	bool btnAttached = btnInited && btnDevice->attach(resource);
+	bool btnStarted = btnAttached && btnDevice->start(resource);
+	printf("K60-KEYS: hid device=%p init=%d attach=%d start=%d\n",
+		btnDevice, (int)btnInited, (int)btnAttached, (int)btnStarted);
+	if (btnStarted)
+		k60_buttons_start();
 }
 
 } // extern "C"
