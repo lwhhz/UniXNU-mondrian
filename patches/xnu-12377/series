@@ -388,3 +388,4 @@ armcpu-sleep-hook.patch
 0622-k60-bt-keep-uart-awake.patch
 0623-k60-bt-linkkey-persist.patch
 0624-k60-wifi-start-hook.patch
+0625-k60-wifi-assoc-event-cluster.patch

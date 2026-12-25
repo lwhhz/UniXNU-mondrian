@@ -582,6 +582,7 @@ unsigned testReconnectState;
 // has no shell, so the driver reports presence and size; nothing is written.
 void probeFiles() {
  static const char *const paths[]={
+  "/usr/sbin/wifid",
   "/usr/libexec/wifid",
   "/usr/libexec/configd",
   "/System/Library/LaunchDaemons/com.apple.wifid.plist",

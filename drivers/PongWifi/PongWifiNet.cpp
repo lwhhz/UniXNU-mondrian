@@ -77,7 +77,16 @@ enum {
 // events
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10, kEvRsnHandshakeDone = 20 };
 // results of an association, as the framework numbers them
-enum { kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
+enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
+
+// 24A446 _dispatchAsyncAssocEvent reads ten 52-byte AP records followed by
+// result at 0x214 and its validity flag at 0x218. An empty event is unsafe.
+struct assoc_event27 {
+  uint8_t attempts[10][52];
+  uint32_t reserved[2], reason, result, has_result;
+};
+static_assert(sizeof(assoc_event27) == 540 && __builtin_offsetof(assoc_event27, result) == 0x214 &&
+              __builtin_offsetof(assoc_event27, has_result) == 0x218, "24A446 association event");
 
 struct channel { uint32_t version, channel, flags; };
 struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };           // 4824 bytes
@@ -100,6 +109,17 @@ struct assoc_request {                                                          
   uint32_t version; uint16_t mode, auth_lower, auth_upper, unused0; uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused1[2];
   uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64]; uint8_t rest[0x250 - 0x88];
 };
+// 24A446 IO80211 __performAssociation sends 0x290 (656) bytes with 32-bit auth fields.
+struct assoc_request27 {
+  uint32_t version; uint16_t mode, unused0; uint32_t auth_lower, auth_upper;
+  uint32_t ssid_length; uint8_t ssid[32], bssid[6], unused1[2];
+  uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index;
+  uint8_t key[64], rest[0x290 - 0x8c];
+};
+static_assert(sizeof(assoc_request27) == 0x290 &&
+  __builtin_offsetof(assoc_request27, ssid_length) == 0x10 &&
+  __builtin_offsetof(assoc_request27, bssid) == 0x34 &&
+  __builtin_offsetof(assoc_request27, key) == 0x4c, "24A446 association ABI");
 // Native 22H374 IO80211 __performAssociation sends 0x384 bytes. Unlike
 // the older 0x250 layout its lower/upper authentication fields are 32-bit.
 // Decoding it as the legacy layout reads auth_upper as the SSID length.
@@ -139,7 +159,10 @@ bool gKeyed;   // the last join used a passphrase
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
 uint32_t gRxNoBuffer, gRxChains, gRxLongest;   // frames dropped for want of a buffer, frames that took a chain, the longest frame
 struct { unsigned count, kicks, cleared, longest; bool kicked; } gStall;   // input thread stalls (check_input)   // frames handed to the stack, refused ones and the last refusal
-int gAssocResult = kAssocOk;
+int gAssocResult = kAssocPending;
+bool gAssocModern27;
+bool gJoinPending;
+bool gLinkSuppressed;
 unsigned gScanCursor, gScanning, gScanServed;
 thread_call_t gNotifications;
 pong_wifi_notification_queue gNotificationQueue;
@@ -167,12 +190,13 @@ errno_t if_set_bpf_tap(ifnet_t, bpf_tap_mode mode, bpf_packet_func callback) {
 
 // ---- events to the framework: class IEEE 802.11 (6), subclass 1, data starting with the interface name ----
 void post_event(uint32_t code, const void *payload, size_t length) {
-  uint8_t data[128]; if (length > sizeof data - 16) length = sizeof data - 16;
-  memset(data, 0, 16); snprintf(reinterpret_cast<char *>(data), 16, "en0"); if (length) memcpy(data + 16, payload, length);
+  char name[16] = "en0";
   struct kev_msg msg; memset(&msg, 0, sizeof msg);
   msg.vendor_code = KEV_VENDOR_APPLE; msg.kev_class = 6; msg.kev_subclass = 1; msg.event_code = code;
-  msg.dv[0].data_length = static_cast<uint32_t>(16 + length); msg.dv[0].data_ptr = data;
-  pong_kev_post(&msg);
+  msg.dv[0].data_length = sizeof name; msg.dv[0].data_ptr = name;
+  msg.dv[1].data_length = static_cast<uint32_t>(length); msg.dv[1].data_ptr = const_cast<void *>(payload);
+  const int error = pong_kev_post(&msg);
+  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
 }
 // link state for the network configuration: the interface's flags and the stack's own link events
 void post_link(bool up) {
@@ -218,17 +242,34 @@ void deliver_notifications(thread_call_param_t,thread_call_param_t) {
       if(event.result&NotifyPower)post_event(kEvPowerChanged,nullptr,0);
       break;
     case NotifyScan:post_event(kEvScanDone,nullptr,0);break;
-    case NotifyAssociate:
+    case NotifyAssociate: {
       if(event.result==NW_RES_OK)post_link(true);
-      post_event(kEvAssocDone,nullptr,0);
+      else post_link(false);
+      bool modern27; int assocResult; uint8_t bssid[6];
+      lck_mtx_lock(gLock);
+      modern27 = gAssocModern27;
+      assocResult = gAssocResult;
+      lck_mtx_unlock(gLock);
+      nw_wifi_status current = {}; nw_wifi_status_get(&current);
+      memcpy(bssid, current.bssid, 6);
+      if (modern27) {
+        assoc_event27 ev27 = {};
+        ev27.result = static_cast<uint32_t>(assocResult);
+        ev27.has_result = 1;
+        memcpy(ev27.attempts[0], bssid, 6);
+        post_event(kEvAssocDone, &ev27, sizeof ev27);
+      } else {
+        post_event(kEvAssocDone, nullptr, 0);
+      }
       if(event.result==NW_RES_OK) {
         post_event(kEvSsidChanged,nullptr,0);post_event(kEvBssidChanged,nullptr,0);
-        link_event link={};link.rssi=event.rssi;link.noise=static_cast<uint16_t>(-95);link.snr=static_cast<uint16_t>(event.rssi+95);
+        link_event link={};link.rssi=event.rssi;link.noise=static_cast<uint16_t>(-95);link.snr=event.rssi>-95&&event.rssi<0?static_cast<uint16_t>(event.rssi+95):0;
         post_event(kEvLinkChanged,&link,sizeof link);
         if(event.keyed)post_event(kEvRsnHandshakeDone,nullptr,0);
       }
-      log(6,"wifi-net: association notifications delivered result %d",event.result);
+      log(6,"wifi-net: association notifications delivered result %d (assoc=%d modern27=%u)",event.result,assocResult,modern27?1u:0u);
       break;
+    }
     case NotifyLost: {
       post_link(false);link_event link={};link.down=1;link.involuntary=1;link.reason=static_cast<uint32_t>(event.result);
       post_event(kEvLinkChanged,&link,sizeof link);break;
@@ -277,7 +318,13 @@ void cached_scan_done(thread_call_param_t,thread_call_param_t) { on_scan_done();
 void on_connect_done(int result) {
   nw_wifi_status status={};nw_wifi_status_get(&status);
   lck_mtx_lock(gLock);
+  if (!gPower || gLinkSuppressed) {
+    lck_mtx_unlock(gLock);
+    log(6,"wifi-net: ignore join completion after disconnect: %d",result);
+    return;
+  }
   gAssocResult=result==NW_RES_OK?kAssocOk:result==NW_RES_BAD_KEY?kAssocBadKey:result==NW_RES_TIMEOUT?kAssocTimeout:kAssocFailed;
+  gJoinPending=false;
   // NW_RES_OK follows actual key installation/STA_AUTHORIZED for WPA2.
   pong_wifi_notification event={NotifyAssociate,result,status.signal_dbm,gKeyed?1u:0u};
   queue_notification_locked(event);lck_mtx_unlock(gLock);
@@ -521,10 +568,22 @@ int apple80211(bool set, apple80211req &rq, bool kernel = false) {
       if(!gPower)return ENETDOWN;
       assoc_request24 a={};
       const bool darwin24=rq.req_len==sizeof(assoc_request24);
+      const bool darwin27=rq.req_len==sizeof(assoc_request27);
       size_t keyOffset;
       if(darwin24) {
         if(copy_in(rq,&a,sizeof(a),kernel))return EFAULT;
         keyOffset=__builtin_offsetof(assoc_request24,key);
+      } else if(darwin27) {
+        assoc_request27 a27={};
+        if(copy_in(rq,&a27,sizeof(a27),kernel))return EFAULT;
+        a.version=a27.version;a.mode=a27.mode;
+        a.auth_lower=a27.auth_lower;a.auth_upper=a27.auth_upper;
+        a.ssid_length=a27.ssid_length;memcpy(a.ssid,a27.ssid,sizeof(a.ssid));
+        memcpy(a.bssid,a27.bssid,sizeof(a.bssid));
+        a.key_version=a27.key_version;a.key_length=a27.key_length;a.key_cipher=a27.key_cipher;
+        a.key_flags=a27.key_flags;a.key_index=a27.key_index;
+        memcpy(a.key,a27.key,sizeof(a.key));memset(&a27,0,sizeof(a27));
+        keyOffset=__builtin_offsetof(assoc_request27,key);
       } else if(rq.req_len==sizeof(assoc_request)) {
         assoc_request legacy={};
         if(copy_in(rq,&legacy,sizeof(legacy),kernel))return EFAULT;
@@ -536,24 +595,39 @@ int apple80211(bool set, apple80211req &rq, bool kernel = false) {
         a.key_flags=legacy.key_flags;a.key_index=legacy.key_index;
         memcpy(a.key,legacy.key,sizeof(a.key));memset(&legacy,0,sizeof(legacy));
         keyOffset=__builtin_offsetof(assoc_request,key);
-      } else return EINVAL;
+      } else {
+        log(4,"wifi-net: unsupported association layout: %u bytes",rq.req_len);
+        return EINVAL;
+      }
       if(a.version!=1 || !a.ssid_length || a.ssid_length>32 || a.key_length>64 ||
           rq.req_len<keyOffset+a.key_length) {memset(&a,0,sizeof(a));return EINVAL;}
+      log(6,"wifi-net: join layout %u auth lower %x upper %x",rq.req_len,a.auth_lower,a.auth_upper);
       // The station implements open/WPA2-personal, not enterprise or SAE.
       // Preserve native failure for unsupported authentication, not an open join.
-      if(a.auth_upper && a.auth_upper!=8) {memset(&a,0,sizeof(a));return EOPNOTSUPP;}
+      if(a.auth_upper && a.auth_upper!=8 && a.auth_upper!=0x10) {memset(&a,0,sizeof(a));return EOPNOTSUPP;}
+      if(a.key_length && !((a.key_cipher==6 && a.key_length==32) ||
+          (a.key_cipher==10 && a.key_length>=8 && a.key_length<=63) ||
+          (!darwin27 && a.key_cipher==0))) {memset(&a,0,sizeof(a));return EINVAL;}
       const bool hasBssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] | a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
       const bool hasKey = a.key_length != 0 && a.key_length <= 64; char pass[65]; memset(pass, 0, sizeof pass); if (hasKey) memcpy(pass, a.key, a.key_length);
       // cipher 6: the daemon already derived the pairwise master key (32 bytes); the module takes it as 64 hex digits
       unsigned keyLength = a.key_length;
       if (hasKey && a.key_cipher == 6 && a.key_length == 32) { static const char hex[] = "0123456789abcdef"; for (int i = 0; i < 32; i++) { pass[2 * i] = hex[a.key[i] >> 4]; pass[2 * i + 1] = hex[a.key[i] & 15]; } keyLength = 64; }
-      gAssocResult = kAssocFailed; gUserJoin = true;
-      log(6, "wifi-net: join: ssid length %u, bssid given %d, key length %u cipher %u", a.ssid_length, hasBssid, a.key_length, a.key_cipher);
+      gAssocResult = kAssocPending; gAssocModern27 = darwin27; gUserJoin = true; gLinkSuppressed = false; gJoinPending = true;
+      log(6, "wifi-net: join: layout %u ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
       gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
       if(!r)pong_wifi_wake();
+      else { gAssocResult = kAssocFailed; gJoinPending = false; }
       return r ? EINVAL : 0; }
-    case kDisassociate: case kDeauth: gUserJoin = true; log(6, "wifi-net: leave"); nw_wifi_disconnect();pong_wifi_wake(); notify_locked(NotifyLinkDown); return 0;
+    case kDisassociate: case kDeauth: {
+      const bool pending = gJoinPending;
+      gJoinPending = false; gUserJoin = true; gLinkSuppressed = true; gAssocResult = kAssocFailed;
+      log(6, "wifi-net: leave (pending=%u)", pending ? 1u : 0u);
+      nw_wifi_disconnect(); pong_wifi_wake();
+      notify_locked(NotifyLinkDown);
+      if (pending) { pong_wifi_notification ev = {NotifyAssociate, NW_RES_FAILED, 0, 0}; queue_notification_locked(ev); }
+      return 0; }
     case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     // Settings the module has no use for, that the wireless daemon sends at every state change (a property list, two flags): taking them
     // without effect is what a driver with nothing to configure does; refusing makes the daemon repeat them and log errors.
@@ -577,7 +651,7 @@ int apple80211(bool set, apple80211req &rq, bool kernel = false) {
   case kPower: w[0] = 1; w[1] = 1; w[2] = gPower ? 1 : 0; return copy_out(rq, w, 24, kernel);
   case kState: return answer_value(rq, static_cast<uint32_t>(gPower ? map_state(st.state) : 0), kernel);
   case kOpMode: return answer_value(rq, 1, kernel);   // station
-  case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x8 : 0; return copy_out(rq, w, 16, kernel);   // {version, lower: open system, upper: WPA2 personal or none}
+  case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? (gAssocModern27 ? 0x10 : 0x8) : 0; return copy_out(rq, w, 16, kernel);   // {version, lower: open system, upper: WPA2 personal or none}
   case kPowerSave: return answer_value(rq, 0, kernel);
   // en0 is the physical infrastructure station, not P2P/AWDL. A physical
   // interface has role zero and no virtual parent. These discovery queries
@@ -588,10 +662,9 @@ int apple80211(bool set, apple80211req &rq, bool kernel = false) {
   case kCardCaps: {   // a bitmap, bit n in byte n / 8: AES, AES-CCM, power management, short slot and preamble, WPA2, WME, short guard interval at 20 MHz
     static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
     for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
-    // 22H374 asks for 19 capability bytes (older clients ask for 12).
-    // Preserve that negotiated extent and zero unsupported extension bits;
-    // truncating the newer bitmap to 12 makes interface discovery incomplete.
-    const uint32_t bytes=rq.req_len>19?19:rq.req_len;
+    // 24A446 asks for 23 capability bytes (22H374 asks for 19, older clients 12).
+    // Preserve the negotiated extent and zero unsupported extension bits.
+    const uint32_t bytes=rq.req_len>23?23:rq.req_len;
     return answer_bytes(rq, out.raw, bytes, kernel); }
   case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12, kernel);
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len, kernel);
@@ -819,7 +892,7 @@ public:
     static unsigned logged;static uint32_t seen[2][1024/32];
     const unsigned type=static_cast<unsigned>(rq.req_type);
     const bool first=type<1024 && !(__atomic_fetch_or(&seen[set][type/32],1u<<(type%32),__ATOMIC_RELAXED)&(1u<<(type%32)));
-    if(__atomic_fetch_add(&logged,1u,__ATOMIC_RELAXED)<96 || first || (set && (rq.req_type==kAssociate || rq.req_type==kCipherKey || rq.req_type==kAuthType)))log(6,"wifi-net: native client type %d %s bytes=%u -> %d",
+    if(__atomic_fetch_add(&logged,1u,__ATOMIC_RELAXED)<96 || first || (set && (rq.req_type==kAssociate || rq.req_type==kCipherKey || rq.req_type==kAuthType || rq.req_type==kScanReq || rq.req_type==kScanReqMultiple || rq.req_type==kPower || rq.req_type==kDisassociate || rq.req_type==kDeauth)))log(6,"wifi-net: native client type %d %s bytes=%u -> %d",
         rq.req_type,set?"set":"get",packet->length,result);
     // IO80211's wrapper preserves these errno values; do not turn an
     // unsupported request or failed association into a successful result.
