@@ -379,3 +379,7 @@ armcpu-sleep-hook.patch
 
 # Trace non-zero exit reasons for K60FpsBench to diagnose launch crashes.
 0617-k60-fpsbench-exit.patch
+
+# K60 iOS 27 ADSP PAS1 + physical battery (IOPMPowerSource) lifecycle hooks:
+# arm + __KLDDATA blob snapshot in bsd_autoconf(), late release after K60DATA.
+0618-k60-battery-hooks.patch

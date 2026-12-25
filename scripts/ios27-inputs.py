@@ -291,18 +291,25 @@ def kernel_lines(args) -> list[str]:
 	# Seam 1: the builder runs this hook against the tree, and the hook decides
 	# which of the objects the list names actually reach bsd/conf/files.
 	lines.append(file_line('conf-files-hook', device / 'scripts' / 'k60-conf-files-hook.py'))
-	# Board-owned display/input archives are built from these sources. A
+	# Board-owned display/input/battery archives are built from these sources. A
 	# source edit must move the kernel key even when patches/board.toml do not.
-	for directory in ('package/display-abi', 'package/input-abi', 'drivers/PongAdreno'):
+	for directory in ('package/display-abi', 'package/input-abi', 'package/battery-abi',
+	                  'drivers/PongAdreno', 'drivers/PongPower'):
 		lines.append(line(f'board-owned:{directory}',
 			tree_digest(device / directory, ('.c', '.cpp', '.h', '.json', '.S'))))
 	for name in ('build-k60-legacy-display-archive.py', 'build-k60-input-archive.py',
+	             'build-k60-battery-archive.py', 'build-k60-physical-battery.py',
+	             'gen-k60-adsp-blob.py',
 	             'build-k60-driver.sh', 'write-display-report.py', 'build-k60-gpu-probe.py'):
 		lines.append(file_line(f'board-owned-tool:{name}', device / 'scripts' / name))
 	firmware = pathlib.Path(os.environ.get('K60_GPU_FIRMWARE_DIR',
 	                                      '/opt/k60/project/build/firmware/k60-gpu'))
 	for name in ('gmu_gen70000.bin', 'a730_sqe.fw', 'a730_zap.mdt', 'a730_zap.b01', 'a730_zap.b02'):
 		lines.append(file_line(f'gpu-firmware:{name}', firmware / name))
+	adsp_firmware = pathlib.Path(os.environ.get('K60_ADSP_FIRMWARE_DIR',
+	                                           '/opt/k60/project/build/firmware/k60-adsp'))
+	for name in ('adsp.mdt', 'adsp.b14', 'live_k60.dtb', 'qti_battery_charger_main_m81.ko'):
+		lines.append(file_line(f'adsp-firmware:{name}', adsp_firmware / name))
 	return lines
 
 

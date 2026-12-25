@@ -31,6 +31,10 @@
 #include <sys/systm.h>
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys, vm_size_t size,
     unsigned int flags);
+#if defined(K60_BATTERY_IOS27)
+extern void pong_rpmh_lock(void);
+extern void pong_rpmh_unlock(void);
+#endif
 #else
 #include <stdio.h>
 #endif
@@ -266,7 +270,14 @@ static int resources_cb(void *ctx, void *cookie)
     rio.kick = route_kick;
     rio.tick = 0;
     rio.context = b->io.context;
+#if defined(KERNEL) && defined(K60_BATTERY_IOS27)
+    pong_rpmh_lock();
+    int route_rc = k60_adsp_route_a_acquire(&rio, &route);
+    pong_rpmh_unlock();
+    if (route_rc) {
+#else
     if (k60_adsp_route_a_acquire(&rio, &route)) {
+#endif
         printf("K60ADSP: Route A acquisition failed; no PAS/SMEM mutation%c", 10);
         b->last_rc = K60BoardUnsupported;
         return K60BoardUnsupported;
@@ -368,7 +379,7 @@ void k60_adsp_board_report(K60AdspBoard *b)
 }
 
 #ifdef KERNEL
-static int kernel_map(void *ctx, uint64_t physical, size_t bytes, unsigned flags,
+static int k60_board_kernel_map(void *ctx, uint64_t physical, size_t bytes, unsigned flags,
     volatile uint8_t **out)
 {
     (void)ctx;
@@ -380,7 +391,7 @@ static int kernel_map(void *ctx, uint64_t physical, size_t bytes, unsigned flags
     return 0;
 }
 
-static void kernel_unmap(void *ctx, volatile uint8_t *base, size_t bytes)
+static void k60_board_kernel_unmap(void *ctx, volatile uint8_t *base, size_t bytes)
 {
     /* This tree has no ml_io_unmap: the read-only window is retained for the
      * boot, the same choice the BT port records at
@@ -389,7 +400,7 @@ static void kernel_unmap(void *ctx, volatile uint8_t *base, size_t bytes)
 }
 
 static const K60AdspBoardIo kernel_io = { K60_ADSP_BOARD_VERSION, sizeof kernel_io,
-    kernel_map, kernel_unmap, 0 };
+    k60_board_kernel_map, k60_board_kernel_unmap, 0 };
 
 #endif
 

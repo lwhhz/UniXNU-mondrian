@@ -5,21 +5,24 @@
 
 本轮更新时间：2026-12-25
 
-### 当前结论（2026-12-25，iOS 27.0.1 / 24A446 黄金基线 `nm-v18-bt-enabled`）
+### 当前结论（2026-12-25，iOS 27.0.1 / 24A446 黄金基线 `nm-v19-battery`）
 
 本节取代 2026-11-16 及 2026-12-19 的阶段性结论；以下保留 12 月阶段里程碑与 11 月历史记录。
 
-- **当前真机已验证基线镜像（`nm-v18-bt-enabled`）**：`build/artifacts/phase2-nm-v18-bt-enabled-20261225-123744/boot.img`（SHA256 `03336bf17391f7a8251bbec02e4eeedb12e512965f8a84021879a8cc77259bb9`，内核 `33ba89dc…`，TrustCache `5c285e7b…`），真机日志 `evidence/nm-v18-bt-enabled-20261225/console.log`（240 s，0 panic / 0 复位 / 0 GPU 错误）。
+- **当前真机已验证基线镜像（`nm-v19-battery`）**：`build/artifacts/phase2-nm-v19-battery-20261225-132513/boot.img`（SHA256 `d7bd3426e74defa0e342010d74997e341d232ae43a8c3adee1686635e53e36b6`，内核 `fec5f851…` 143 MiB，TrustCache `5c285e7b…`），真机日志 `evidence/nm-v19-battery-20261225/console.log`（180 s，162,165 B，0 panic / 0 复位 / 0 GPU 错误）。
+- **物理电池电量与充电遥测（`nm-v19-battery`，ADSP PAS1 Route A + PMIC GLINK + `IOPMPowerSource`）**：
+  - 固件与归档：从 `e91fb0f` 只读提取 26 份 K60 ADSP 固件（`adsp.mdt` + `adsp.b00..b25`，`adsp.b14` SHA256 `2284e989…`，`K60A` 容器 `23,506,184 B` SHA256 `66336946…`），经 [scripts/build-k60-battery-archive.py](../../scripts/build-k60-battery-archive.py) 编入 `libK60Battery.late.a`（23 个目标文件，直连 XNU 12377 内建 `IOPMPowerSource`），由 [package/battery-abi/K60Battery27.cpp](../../package/battery-abi/K60Battery27.cpp) 与 [patches/xnu-12377/0618-k60-battery-hooks.patch](../../patches/xnu-12377/0618-k60-battery-hooks.patch) 在 `bsd_autoconf()` 快照 `__KLDDATA,__k60adsp`、`K60DATA` 挂载后启动 ADSP Route A（`pong_rpmh_lock` 串行化 RPMh TCS4 `lcx`/`lmx`）并在发布租约后立即释放 23.5 MB 临时堆缓冲。
+  - 真机验证（`e91fb0f`）：`K60Handoff: published authenticated PAS1 epoch=1 bytes=104 flags=15`、`K60-BAT27: freed transient ADSP blob 23506184 bytes`、`K60Battery: actual PMIC_RTR_ADSP_APPS channel up; measured sign=-1 subscription-ack=1/16`、`SOC=85.00%→84.00% charge=3420→3379/4023mAh design=5500mAh cycles=858 voltage=4052→4020mV current=400mA temp=31.60→33.00C external=1 charging=1 full=0 subscribed=1`（与本机 Android `sysfs` 真值 `4023/5500mAh, 858 cycles` 逐项吻合）；`scripts/judge-battery.py` **PASS (C1+C2)**；**用户真机确认状态栏/系统电量已正常读取**；GPU/触控/按键/蓝牙/SpringBoard 无回归。
 - **纯原生 `NativeAdrenoMetalV2` GPU（`AIR → NIR → IR3 → PM4`，零 Vulkan/Turnip/`metal2vulkan`）**：
   - 源码基线：`UniXNU/NativeMetal` `24d15979` + 本仓库 [patches/native-metal/k60-a730-v13-baseline.patch](../../patches/native-metal/k60-a730-v13-baseline.patch)，构建入口 [scripts/build-nativemetal-v2-arm64e.py](../../scripts/build-nativemetal-v2-arm64e.py)（含 A730 同步屏障修复、全局 linear 纹理、`LRZ` 与 `EARLY_Z_LATE_Z` 禁用、上游 `#111/#114/#115` 与 `Adreno740#43` IFPC 复位修复）。
-  - 真机验证（`v10`–`v15`/`v18`）：`M3=0, GPU_ERR=0, DIAG#=0, MACF=0, wc_resets=0`，`prevsub` 均值 `39.2 us/sub`，DPU 8.1 零拷贝直扫常驻，壁纸/液态玻璃/桌面滑动及设置齿轮图标正常渲染；已知遗留项（已按计划延后）：电话听筒图标内凹边缘绿纹、锁屏大时钟（`RGB8_444_2P` / `542`）。
+  - 真机验证（`v10`–`v15`/`v18`/`v19`）：`M3=0, GPU_ERR=0, DIAG#=0, MACF=0, wc_resets=0`，`prevsub` 均值 `39.2 us/sub`，DPU 8.1 零拷贝直扫常驻，壁纸/液态玻璃/桌面滑动及设置齿轮图标正常渲染；已知遗留项（已按计划延后）：电话听筒图标内凹边缘绿纹、锁屏大时钟（`RGB8_444_2P` / `542`）。
 - **物理按键（`v15-buttons-hid`）**：
   - 新增 SM8475 SPMI PMIC arbiter v7 只读按键驱动 [kits/mondrian/input-abi/K60Buttons.c](../../kits/mondrian/input-abi/K60Buttons.c)（`PON=0x013` / `GPIO6=0x18d`），并在 [K60HidInput.cpp](../../kits/mondrian/input-abi/K60HidInput.cpp) 发布独立 Consumer Control HID 服务（`UsagePage=0x0C/0x01`，`IOProbeScore=50000`，`Report 2`）。
   - 真机确认：`K60-KEYS: arbiter v7 channels=768 PON=407 GPIO6=434; power=1 up=1 down=1`，**电源键锁屏/亮屏实机可用**；音量上下键内核事件已通，UI HUD 待接入扬声器/音频路由。
-- **QCA6490 蓝牙全链路（`v16`–`v18-bt-enabled`）**：
+- **QCA6490 蓝牙全链路（`v16`–`v18-bt-enabled`，待修扫描/可发现性）**：
   - 内核与固件：将 106 个已校验 QCA6490 固件打包为 `1,027,584 B` `NGPUADD2` 容器，由 [0521-k60-bt-blob-stub.patch](../../patches/xnu-12377/0521-k60-bt-blob-stub.patch) 嵌入 `__KLDDATA,__k60bt` 并经 [0528-k60-bt-blob-heap-copy.patch](../../patches/xnu-12377/0528-k60-bt-blob-heap-copy.patch) 在 `bsd_autoconf()` 拷贝至常驻内核堆；[ios27-boot-line-1024.patch](../../patches/unixnu-core/ios27-boot-line-1024.patch) 同步 `payload.py` 命令行上限至 1023 B。真机确认 `QCA 0x12110201`、`BTFW.HSP.2.1.0-00570-PATCHZ-1`（rampatch 602 段 + NVM 27 段）、`3 Mbaud`、`com.apple.uart.sk.bluetooth` 与 `com.apple.uart.bluetooth` 注册成功。
-  - 用户态栈：[scripts/build-bt-stage2-linux.py](../../scripts/build-bt-stage2-linux.py) 在 WSL 编译并签名 `arm64e` `QcaBTType0.dylib`、`BlueTool`（`root`）、patched 24A446 `bluetoothd`（保留原版 157 项 XML+DER entitlements）及合并 `com.apple.BlueTool` 后的 `launchd.plist` + `launchd.plist.sig`；经 [0615-k60-step2-runner.patch](../../patches/xnu-12377/0615-k60-step2-runner.patch) 落盘并由 `0526`/`0527`（`k60bt-runtime=1`）三层只读 union 挂载（`library=5/0 executables=5/0 cache=5/0`），移除 [0592-k60-launchd-watchdog-policy.patch](../../patches/xnu-12377/0592-k60-launchd-watchdog-policy.patch) 中对 `com.apple.bluetoothd` 的禁用。真机确认 `launchd_cache_loader` 验签通过，`bluetoothd`（`pid=87`）零崩溃运行，`BlueTool`（`pid=305`）完成电源握手并接通 `com.apple.uart.sk.bluetooth`（`slots=63/63, 3000000/3000000, error=0`）。
-- **待做外设**：Wi-Fi（QCA6490 MHI/PCIe）、音频（扬声器/麦克风 + 音量键 HUD）、电池/充电、背光 `0x51` 调光、锁屏 `RGB8_444_2P` 时钟与电话图标细微渲染瑕疵。
+  - 用户态栈：[scripts/build-bt-stage2-linux.py](../../scripts/build-bt-stage2-linux.py) 在 WSL 编译并签名 `arm64e` `QcaBTType0.dylib`、`BlueTool`（`root`）、patched 24A446 `bluetoothd`（保留原版 157 项 XML+DER entitlements）及合并 `com.apple.BlueTool` 后的 `launchd.plist` + `launchd.plist.sig`；经 [0615-k60-step2-runner.patch](../../patches/xnu-12377/0615-k60-step2-runner.patch) 落盘并由 `0526`/`0527`（`k60bt-runtime=1`）三层只读 union 挂载（`library=5/0 executables=5/0 cache=5/0`），移除 [0592-k60-launchd-watchdog-policy.patch](../../patches/xnu-12377/0592-k60-launchd-watchdog-policy.patch) 中对 `com.apple.bluetoothd` 的禁用。真机确认 `bluetoothd`、`BlueTool` 与 `com.apple.uart.sk.bluetooth` 启动并对接，但真机实测双向扫描不到设备（正在排查 HCI/RF/NVM/用户态交互）。
+- **待做外设**：蓝牙双向扫描与配对修复、Wi-Fi（QCA6490 MHI/PCIe）、音频（扬声器/麦克风 + 音量键 HUD）、背光 `0x51` 调光、锁屏 `RGB8_444_2P` 时钟与电话图标细微渲染瑕疵。
 
 ### 阶段里程碑（2026-12-15 ~ 2026-12-20，iOS 27.0.1 / 24A446）
 
