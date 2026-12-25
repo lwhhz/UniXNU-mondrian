@@ -292,6 +292,10 @@ extern void xpc_connection_resume(xpc_connection_t connection);
     xml_blob, der_blob = extract_stock_entitlement_blobs(stock_bt.read_bytes())
     image = native_ios27.NativeImage(stock_bt)
     patched = image.vendor_routing().volatile_root_keys().h4_shutdown().capability_adapter()
+    # Keep Classic link keys in bluetoothd's native in-memory cache even when the
+    # persistent Keychain backend write fails (no content protection on disk5s1).
+    # 0x10078d808: cbnz w0, 0x10078d8f4 (0x35000760) -> nop (0xd503201f)
+    patched.put(0x10078D808, [0xD503201F], [0x35000760])
     daemon = OUT / "bluetooth-bin/bluetoothd"
     daemon.write_bytes(patched.data)
     daemon.chmod(0o755)

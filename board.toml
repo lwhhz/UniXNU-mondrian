@@ -494,6 +494,7 @@ trust_cache_sha256 = [
   "672fbe1c6f5ec73753527284429680256fdaf595a77560a4e34f770a2c3926f3",
   "a8cdfe47c4683302ebb625c2b23c21018999c211f4f15e682c6e1d7d17ced632",
   "5c285e7bc99e3718683c8afaa590bd39f42d791590325918e7de7a51c976f132",
+  "4cdc812c0b576d92619dd4c8c1febfebf4851539581c8c4f1a8263bebf4f2af1",
 ]
 # Stage U0 (full userland prep): authenticated UFS root (OS + SystemOS union) +
 # packed APFS Data ramdisk + 24A446 Static/System TrustCache + AppleKeyStoreState.
