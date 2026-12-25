@@ -1084,3 +1084,78 @@ extern "C" bool pong_ufs_transport_start(IOService *provider) {
 // Called from the WiFi worker; true only after the UFS transport reached LUN 0
 // and READ CAPACITY. Never invents readiness from a mere probe match.
 extern "C" bool pong_ufs_ready(void) { return __atomic_load_n(&gWifiUfsReady, __ATOMIC_ACQUIRE) != 0; }
+
+// Dedicated A/B 4 KiB tail blocks of the unixnu partition for volatile-Data
+// persistence (e.g. Classic Bluetooth Link Keys). Strictly outside SHNGROOT
+// imageBytes and gated on k60_bt_persist=1 for writes.
+static uint32_t k60BtKvCrc32(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xffffffffU;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b)
+      crc = (crc >> 1) ^ (0xedb88320U & (-(int32_t)(crc & 1U)));
+  }
+  return ~crc;
+}
+static bool k60BtKvSlots(uint64_t *slotA, uint64_t *slotB) {
+  if (!gHost.ready || gHost.poisoned || gRootLayout.manifestStatus != 0) return false;
+  uint64_t imageBlocks = (gRootLayout.imageBytes + 4095ULL) / 4096ULL;
+  if (gRootLayout.userdataLast <= gRootLayout.userdataFirst + imageBlocks + 1024ULL) return false;
+  if (gRootLayout.userdataLast >= gHost.blocks) return false;
+  *slotA = gRootLayout.userdataLast - 1ULL;
+  *slotB = gRootLayout.userdataLast;
+  return true;
+}
+static bool k60BtKvValid(const uint8_t *buf, uint32_t *seqOut) {
+  static const uint8_t kMagic[8] = {'K','6','0','B','T','K','V','1'};
+  if (memcmp(buf, kMagic, 8) != 0) return false;
+  uint32_t version = buf[8] | ((uint32_t)buf[9] << 8) | ((uint32_t)buf[10] << 16) | ((uint32_t)buf[11] << 24);
+  uint32_t count = buf[12] | ((uint32_t)buf[13] << 8) | ((uint32_t)buf[14] << 16) | ((uint32_t)buf[15] << 24);
+  uint32_t seq = buf[16] | ((uint32_t)buf[17] << 8) | ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+  uint32_t stored = buf[4092] | ((uint32_t)buf[4093] << 8) | ((uint32_t)buf[4094] << 16) | ((uint32_t)buf[4095] << 24);
+  if (version != 1 || count > 64) return false;
+  if (k60BtKvCrc32(buf, 4092) != stored) return false;
+  if (seqOut) *seqOut = seq;
+  return true;
+}
+extern "C" int k60_bt_kv_read(uint8_t *out4k) {
+  if (!out4k) return -22; // EINVAL
+  uint64_t slotA = 0, slotB = 0;
+  if (!k60BtKvSlots(&slotA, &slotB)) return -35; // EAGAIN
+  static uint8_t bufA[4096], bufB[4096];
+  if (!gHost.lock) return -35;
+  IOReturn rA = hostRead4k(0, slotA, 1, bufA);
+  IOReturn rB = hostRead4k(0, slotB, 1, bufB);
+  uint32_t seqA = 0, seqB = 0;
+  bool vA = (rA == kIOReturnSuccess) && k60BtKvValid(bufA, &seqA);
+  bool vB = (rB == kIOReturnSuccess) && k60BtKvValid(bufB, &seqB);
+  if (!vA && !vB) return -2; // ENOENT
+  if (vA && (!vB || (int32_t)(seqA - seqB) >= 0)) memcpy(out4k, bufA, 4096);
+  else memcpy(out4k, bufB, 4096);
+  return 0;
+}
+extern "C" int k60_bt_kv_write(const uint8_t *in4k) {
+  if (!in4k) return -22; // EINVAL
+  uint32_t enabled = 0;
+  if (!PE_parse_boot_argn("k60_bt_persist", &enabled, sizeof(enabled)) || enabled != 1) return -1; // EPERM
+  uint32_t seq = 0;
+  if (!k60BtKvValid(in4k, &seq)) return -22; // EINVAL
+  uint64_t slotA = 0, slotB = 0;
+  if (!k60BtKvSlots(&slotA, &slotB) || !gHost.lock) return -35; // EAGAIN
+  uint64_t target = (seq & 1U) ? slotA : slotB;
+  if (target > 0xffffffffULL || target >= gHost.blocks) return -22;
+  uint8_t cdb[10] = { 0x2a, 0x08, uint8_t(target >> 24), uint8_t(target >> 16),
+                      uint8_t(target >> 8), uint8_t(target), 0, 0, 1, 0 };
+  uint32_t scsi = 0;
+  IOLockLock(gHost.lock);
+  IOReturn result = kIOReturnNotReady;
+  if (gHost.ready && !gHost.poisoned && hostIdle()) {
+    memcpy(gHost.virt + kDataOffset, in4k, 4096);
+    gRootDiagnostic.lba = target;
+    result = hostScsiDir(0, cdb, 10, 1, 4096U, 1000000, &scsi);
+  }
+  IOLockUnlock(gHost.lock);
+  IOLog("K60-BTKV: persisted lba=0x%llx seq=%u rc=0x%x scsi=0x%x\n",
+        (unsigned long long)target, seq, result, scsi);
+  return (result == kIOReturnSuccess) ? 0 : -5; // EIO
+}

@@ -32,8 +32,10 @@ void pong_wifi_net_failed(void);
 int nw_wifi_firmware_error(void);
 void PongWifiNetStaticInit(void);
 bool pong_ufs_ready(void);
-bool k60_usblog_console_up(void);
+extern "C" __attribute__((weak)) bool k60_usblog_console_up(void) { return true; }
 bool pong_rpmh_vote(uint32_t,uint32_t);
+void pong_rpmh_lock(void);
+void pong_rpmh_unlock(void);
 bool pong_smmu_lease_lock(void);
 void pong_smmu_lease_unlock(void);
 void pong_rpmh_init(void);
@@ -531,7 +533,7 @@ bool isolation() {
  if(smmu.r(0xc00+4*plan.slot)!=(plan.bank|validS2cr)||smmu.r(0x800+4*plan.slot)!=(validSmr|0x1c01))return fail("WiFi SID routing failed");
  dmaOwned=true;log(6,"exclusive SID1c01 native4K DMA and retained MSI landing page established");return true;
 }
-struct Block {uint32_t at,bytes;bool used;};Block blocks[16384];unsigned blockCount;
+struct Block {uint32_t at,bytes;bool used;};Block *blocks=nullptr;unsigned blockCount;
 void *dmaAlloc(size_t n,uint64_t *bus) {
  if(!bus||!n||n>ArenaBytes)return nullptr;n=(n+63)&~size_t(63);if(n>=4096)n=(n+4095)&~size_t(4095);
  uint32_t align=64;if(n>=4096){align=4096;while(align<n)align<<=1;}
@@ -799,6 +801,7 @@ void worker(void *,wait_result_t) {
   if(armcpu_spi_attach(PcieGlobalIntid,false,irq,nullptr,&ctl,&route)){fail("PCIe0 SPI140 MSI receiver attach failed");goto done;}}
  dbi.w(MsiMask,0);dbi.w(MsiEnable,~0u);parf.w(0x22c,ParfMsi0);
  log(6,"DesignWare MSI receiver armed on Pong PCIe0 SPI140");
+ blocks=static_cast<Block *>(IOMalloc(16384*sizeof(Block)));if(!blocks){fail("DMA block table alloc failed");goto done;}
  blocks[0]={0,uint32_t(ArenaBytes),false};blockCount=1;
  {static const lx_platform platform={now,sleep,poll,log,halt,alloc,freeHeap,dmaAlloc,dmaFree,dmaMap,dmaSync,fwGet};
   static nw_board board;board={const_cast<uint8_t *>(bar.v),0x200000,0x1103,uint16_t(msiCap),800,cfgRead,cfgWrite,msiTarget,mapPhys};
@@ -902,9 +905,12 @@ extern "C" bool pong_rpmh_vote(uint32_t address,uint32_t value) {
   }
  }
  if(!powerLock)return false;
+ pong_rpmh_lock();
  IOLockLock(powerLock);
  bool ok=(rsc.v||rsc.open(0x17a20000,0x10000))&&rawVote(address,value);
- IOLockUnlock(powerLock);return ok;
+ IOLockUnlock(powerLock);
+ pong_rpmh_unlock();
+ return ok;
 }
 
 // The lease serialises programming of the one Apps SMMU, and the first client
