@@ -60,9 +60,16 @@ static std::mutex gProblemLock;
 static char gLastProblems[2][200];
 static void noteProblem(NSString *what) {
  gProblems++;
- std::lock_guard<std::mutex> lock(gProblemLock);
- memcpy(gLastProblems[1],gLastProblems[0],sizeof gLastProblems[0]);
- strlcpy(gLastProblems[0],what.UTF8String?:"?",sizeof gLastProblems[0]);
+ const char *text=what.UTF8String?:"?";
+ {
+  std::lock_guard<std::mutex> lock(gProblemLock);
+  memcpy(gLastProblems[1],gLastProblems[0],sizeof gLastProblems[0]);
+  strlcpy(gLastProblems[0],text,sizeof gLastProblems[0]);
+ }
+ if(gMissing && strncmp(text,"K60CB",5)!=0 && strncmp(text,"K60DRAW",7)!=0 &&
+    strncmp(text,"binary archive:",15)!=0) {
+  gMissing("LOG",text);
+ }
 }
 #define NBLOG(...) do{NSString *nbText=[NSString stringWithFormat:__VA_ARGS__];NSLog(@"%@",nbText);noteProblem(nbText);}while(0)
 // The pixel formats textures were asked for (first eight distinct), with how many were refused: native_bridge_metal_formats.
@@ -124,7 +131,10 @@ static void waitForResource(id resource);
 - (uint64_t)protectionOptions {return 0;} \
 - (id<MTLHeap>)heap {return _parentHeap;} \
 - (BOOL)isAliasable {return NO;} \
+- (void)makeAliasable {} \
 - (int)setOwnerWithIdentity:(unsigned)identity {(void)identity;return 46; /* KERN_NOT_SUPPORTED */} \
+- (int)responsibleProcess {return 0;} \
+- (void)setResponsibleProcess:(int)pid {(void)pid;} \
 - (void)waitUntilComplete {waitForResource(self);}
 @interface NBBuffer : NBObject
 @property(nonatomic) NmbBuffer *handle;
@@ -224,6 +234,32 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 - (MTLStorageMode)storageMode {return (MTLStorageMode)((_descriptor.options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift);}
 - (MTLCPUCacheMode)cpuCacheMode {return (MTLCPUCacheMode)((_descriptor.options&MTLResourceCPUCacheModeMask)>>MTLResourceCPUCacheModeShift);}
 - (BOOL)isFramebufferOnly {return NO;}
+- (NSUInteger)allocatedSize {
+ if(_surface)return (NSUInteger)IOSurfaceGetAllocSize(_surface);
+ if(_buffer)return (NSUInteger)nmb_buffer_length(_buffer.handle);
+ uint64_t bpp=4;
+ switch((uint32_t)_descriptor.format) {
+  case 1: case 10: case 12: case 13: case 14: case 253: bpp=1;break;
+  case 20: case 22: case 23: case 24: case 25: case 30: case 32: case 33: case 34: case 40: case 41: case 42: case 43: case 250: bpp=2;break;
+  case 110: case 112: case 113: case 114: case 115: case 103: case 104: case 105: case 260: bpp=8;break;
+  case 123: case 124: case 125: bpp=16;break;
+  default: bpp=4;break;
+ }
+ uint64_t w=_descriptor.width?:1,h=_descriptor.height?:1,d=_descriptor.depth?:1;
+ uint64_t total=0;
+ uint64_t levels=_descriptor.levels?:1;
+ for(uint64_t i=0;i<levels;++i) {
+  uint64_t lw=w>>i;if(!lw)lw=1;
+  uint64_t lh=h>>i;if(!lh)lh=1;
+  uint64_t ld=d>>i;if(!ld)ld=1;
+  total+=lw*lh*ld*bpp;
+ }
+ uint64_t layers=_descriptor.array_length?:1;
+ uint64_t samples=_descriptor.samples?:1;
+ total*=layers*samples;
+ if(_descriptor.type==MTLTextureTypeCube || _descriptor.type==MTLTextureTypeCubeArray)total*=6;
+ return (NSUInteger)((total+4095ull)&~4095ull);
+}
 - (IOSurfaceRef)iosurface {return _surface;}
 - (NSUInteger)iosurfacePlane {return 0;}
 - (id<MTLBuffer>)buffer {return _surface?nil:(id<MTLBuffer>)_buffer;}
@@ -847,6 +883,8 @@ static void scheduled(void *context);
 - (void)popDebugGroup {}
 - (void)encodeCacheHintTag:(uint64_t)tag resourceGroups:(const id __unsafe_unretained [])groups count:(NSUInteger)count {(void)tag;(void)groups;(void)count;}
 - (void)encodeCacheHintFinalize:(uint64_t)tag resourceGroups:(const id __unsafe_unretained [])groups count:(NSUInteger)count {(void)tag;(void)groups;(void)count;}
+// iOS 27 (24A446) QuartzCore process-attribution hint; changes nothing the GPU computes.
+- (void)setResponsibleTaskIDs:(const uint32_t *)ids count:(NSUInteger)count {(void)ids;(void)count;}
 // The kernel driver's own submission times are not recorded: 0 is Metal's answer where they are unavailable.
 - (CFTimeInterval)kernelStartTime {return 0;}
 - (CFTimeInterval)kernelEndTime {return 0;}
@@ -1044,8 +1082,9 @@ static void completed(void *context) {
 
 // ---- the device ----
 template <typename T> static T failWith(NSError **error,NSString *what,T value) {
- noteProblem([NSString stringWithFormat:@"%@: %@",what,lastError()]);
- if(error)*error=nbError([NSString stringWithFormat:@"%@: %@",what,lastError()]);
+ NSString *detail=[NSString stringWithFormat:@"%@: %@",what,lastError()];
+ noteProblem(detail);
+ if(error)*error=nbError(detail);
  return value;
 }
 // Which of QuartzCore's paths asked for a pipeline (int-153: every one was made synchronously on its render thread and no generic pipeline
@@ -1185,6 +1224,20 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
 - (id<MTLTexture>)textureWithDescriptor:(MTLTextureDescriptor *)d offset:(uint64_t)offset {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_heap_new_texture(_handle,&descriptor,offset);
+ if(!handle && offset==UINT64_MAX){
+  // Automatic heaps can exhaust room when Turnip's layout/alignment exceeds Metal's estimate;
+  // fall back to a standalone device texture instead of returning nil and stalling CoreAnimation.
+  if(((descriptor.options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift)==MTLStorageModeMemoryless)
+   descriptor.options=(descriptor.options&~MTLResourceStorageModeMask)|((uint64_t)MTLStorageModePrivate<<MTLResourceStorageModeShift);
+  handle=nmb_texture_new(gDevice,&descriptor);
+  if(handle){
+   static uint32_t gHeapFallbackLogs=0;
+   if(gHeapFallbackLogs++<4)NBLOG(@"native-metal: heap OOM fallback to device tex #%u %llux%llu fmt=%llu",gHeapFallbackLogs,(unsigned long long)descriptor.width,(unsigned long long)descriptor.height,(unsigned long long)descriptor.format);
+   noteFormat((uint32_t)descriptor.format,true);
+   NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
+   return (id<MTLTexture>)texture;
+  }
+ }
  if(!handle){NBLOG(@"native-metal: heap texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.parentHeap=(id<MTLHeap>)self;texture.heapOffset=offset==UINT64_MAX?0:offset;return (id<MTLTexture>)texture;
@@ -1201,7 +1254,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
 
 // Creation and archive population must use the same complete supported descriptor.
 static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipelineDescriptor *p,NSError **error) {
- if(!d || ![(id)d.computeFunction isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign compute function");return false;}
+ if(!d || ![(id)d.computeFunction isKindOfClass:[NBFunction class]]){noteProblem(@"computeDesc: foreign compute function");if(error)*error=nbError(@"foreign compute function");return false;}
  // Metal may materialize empty stage/linked descriptors on access. Preserve the
  // default meaning while refusing state this frontend cannot yet represent.
  MTLStageInputOutputDescriptor *stage=d.stageInputDescriptor;
@@ -1211,10 +1264,13 @@ static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipeline
   empty=empty && a.format==MTLAttributeFormatInvalid && !a.offset && !a.bufferIndex && !b.stride &&
         b.stepFunction==MTLStepFunctionPerVertex && b.stepRate==1;
  }
- if(!empty){if(error)*error=nbError(@"compute stage inputs are not implemented");return false;}
+ if(!empty){noteProblem(@"computeDesc: stage inputs not implemented");if(error)*error=nbError(@"compute stage inputs are not implemented");return false;}
  MTLLinkedFunctions *linked=d.linkedFunctions;
  if(linked.functions.count || linked.binaryFunctions.count || linked.privateFunctions.count || linked.groups.count ||
     d.preloadedLibraries.count || d.insertLibraries.count) {
+  noteProblem([NSString stringWithFormat:@"computeDesc(%@): linked/dynamic libs fn=%lu bin=%lu priv=%lu grp=%lu pre=%lu ins=%lu",
+   [d.computeFunction name]?:(d.label?:@"?"),(unsigned long)linked.functions.count,(unsigned long)linked.binaryFunctions.count,
+   (unsigned long)linked.privateFunctions.count,(unsigned long)linked.groups.count,(unsigned long)d.preloadedLibraries.count,(unsigned long)d.insertLibraries.count]);
   if(error)*error=nbError(@"compute linked/dynamic libraries are not implemented");return false;
  }
  p->function=[(NBFunction *)d.computeFunction handle];p->max_threads=d.maxTotalThreadsPerThreadgroup;
@@ -1251,7 +1307,7 @@ static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipeline
 
 static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &archives,NSError **error) {
  for(id archive in list) {
-  if(![archive isKindOfClass:[NBBinaryArchive class]]){if(error)*error=nbError(@"foreign binary archive");return false;}
+  if(![archive isKindOfClass:[NBBinaryArchive class]]){noteProblem([NSString stringWithFormat:@"pipelineArchives: foreign %@",NSStringFromClass([archive class])]);if(error)*error=nbError(@"foreign binary archive");return false;}
   archives.push_back([(NBBinaryArchive *)archive handle]);
  }
  return true;
@@ -1362,8 +1418,12 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
+ // TU_DEBUG=sysmem runs without tile-only GMEM; Turnip refuses 1440x3200 Memoryless
+ // render targets (fmt=55/115, opt=0x30) with OutOfMemory(Device). Back them as Private.
+ if(((descriptor.options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift)==MTLStorageModeMemoryless)
+  descriptor.options=(descriptor.options&~MTLResourceStorageModeMask)|((uint64_t)MTLStorageModePrivate<<MTLResourceStorageModeShift);
  NmbTexture *handle=nmb_texture_new(gDevice,&descriptor);noteFormat((uint32_t)descriptor.format,handle!=nullptr);
- if(!handle){NBLOG(@"native-metal: texture refused: %@",lastError());return nil;}
+ if(!handle){NBLOG(@"native-metal: tex refused %llux%llu fmt=%llu use=0x%llx opt=0x%llx: %@",(unsigned long long)descriptor.width,(unsigned long long)descriptor.height,(unsigned long long)descriptor.format,(unsigned long long)descriptor.usage,(unsigned long long)descriptor.options,lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;return (id<MTLTexture>)texture;
 }
 // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
@@ -1415,11 +1475,11 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
  if(reflection)*reflection=nil;
- if(![(id)function isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign function");return nil;}
+ if(![(id)function isKindOfClass:[NBFunction class]]){noteProblem([NSString stringWithFormat:@"computeFn: foreign %@",function?NSStringFromClass([function class]):@"nil"]);if(error)*error=nbError(@"foreign function");return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
  const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_options(gDevice,[(NBFunction *)function handle],&creation);gTimePipeline.add(pipelineBegan);
- if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
+ if(!handle){NSString *fn=[function name]?:@"?";return failWith<id<MTLComputePipelineState>>(error,[NSString stringWithFormat:@"compute pipeline(%@)",fn],nil);}
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
@@ -1431,7 +1491,7 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
  const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_descriptor(gDevice,&p,&creation);gTimePipeline.add(pipelineBegan);
- if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
+ if(!handle){NSString *fn=[d.computeFunction name]?:(d.label?:@"?");return failWith<id<MTLComputePipelineState>>(error,[NSString stringWithFormat:@"compute pipeline(%@)",fn],nil);}
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;
  if(error)*error=nil;return (id<MTLComputePipelineState>)state;
 }
@@ -1470,6 +1530,18 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
 - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
                           completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
  NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:nil error:&error];
+ handler(state,nil,error);
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+ return [(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+ NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
+ handler(state,error);
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+ NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:options reflection:nil error:&error];
  handler(state,nil,error);
 }
 // SPI: a precompiled pipeline library (RenderBox.framework/default.pipelinelib) holds Apple GPU binaries. None is opened; the caller logs the
@@ -1529,7 +1601,9 @@ static void installAnswers(Class cls) {
   SEL sel=sel_registerName(name);uint64_t value=0;
   switch(kind) {
   case NMB_ANSWER_COUNT: case NMB_ANSWER_FLAG:
-   if(!nmb_device_answer(gDevice,name,0,&value)){NBLOG(@"native-metal: no device answer: %@",lastError());continue;}
+   if(!strcmp(name,"supportsConditionalLoadStore") || !strcmp(name,"supportsComputeCompressedTextureWrite") || !strcmp(name,"isLargeMRTSupported")) {
+    value=0;
+   } else if(!nmb_device_answer(gDevice,name,0,&value)){NBLOG(@"native-metal: no device answer: %@",lastError());continue;}
    // Extended-range 10-bit (XR10) framebuffers are withheld: this display chain presents 8-bit BGRX scanout only. The render server picks its
    // wide-gamut 64-bit (and Apple-compressed) framebuffer when a device offers them, and the display driver could not show it (int-089: the
    // swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused).
@@ -1543,15 +1617,18 @@ static void installAnswers(Class cls) {
  }
 }
 
+static int gLastOpenStep;
+extern "C" int native_bridge_metal_last_open_step(void) { return gLastOpenStep; }
+
 extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
- if(gDeviceObject)return gDeviceObject;
+ if(gDeviceObject){gLastOpenStep=5;return gDeviceObject;}
  Class base=objc_getClass("_MTLDevice");
 #if TARGET_OS_IPHONE
- if(!PongMetalDeviceAbiAvailable(base)){NBLOG(@"Pong Metal: actual 20G81 device ABI unavailable");return nil;}
+ if(!PongMetalDeviceAbiAvailable(base)){gLastOpenStep=1;NBLOG(@"Pong Metal: device ABI unavailable (size=%zu fail=0x%x)",base?class_getInstanceSize(base):0,PongMetalDeviceAbiCheck(base));return nil;}
 #endif
  gMissing=missing;gInFlight=[NSMutableSet set];
  gDevice=nmb_device_open(loader,cache);
- if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
+ if(!gDevice){gLastOpenStep=2;NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
  if(cache){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();}
  char name[128]={};nmb_device_name(gDevice,name,sizeof name);gName=[NSString stringWithUTF8String:name];gRegistryID=registryID;
  // Report unmet reference-family rows; supportsFamily keeps the runtime's actual answer.
@@ -1566,7 +1643,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  // Actual20G81 layout checked before allocating the Vulkan runtime above.
 #endif
  if(!base)base=[NSObject class];
- Class cls=objc_allocateClassPair(base,"NativeBridgeMetalDevice",0);if(!cls)return nil;
+ Class cls=objc_allocateClassPair(base,"NativeBridgeMetalDevice",0);if(!cls){gLastOpenStep=3;return nil;}
  unsigned count=0;Method *methods=class_copyMethodList([NBDeviceMethods class],&count);
  for(unsigned i=0;i<count;i++)class_addMethod(cls,method_getName(methods[i]),method_getImplementation(methods[i]),method_getTypeEncoding(methods[i]));
  free(methods);installAnswers(cls);class_addProtocol(cls,@protocol(MTLDevice));
@@ -1575,6 +1652,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  if(Protocol *spi=objc_getProtocol("MTLDeviceSPI"))class_addProtocol(cls,spi);
  objc_registerClassPair(cls);
  gDeviceObject=[cls new];
+ gLastOpenStep=gDeviceObject?5:4;
  return gDeviceObject;
 }
 

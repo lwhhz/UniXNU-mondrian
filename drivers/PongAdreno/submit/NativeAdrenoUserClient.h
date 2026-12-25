@@ -30,6 +30,7 @@ class NativeAdrenoUserClient final {
         uint32_t metadata_bytes=0;
         uint32_t token=0;
         uint32_t mapping_leases=0;
+        uint64_t surface_gen=0;
         char metadata[NativeAdrenoAbiMetadataBytes]{};
     };
     /* Allocated at open(), all-zero is the free state. */
@@ -43,6 +44,9 @@ class NativeAdrenoUserClient final {
     const NativeAdrenoStatus *status_=nullptr;
     const NativeAdrenoAbiDeviceInfo *info_=nullptr;
     uint32_t input_bits_=0,output_bits_=0;
+    uint32_t abi_version_=NativeAdrenoAbiVersionLegacy;
+    uint32_t fg_priority_=0,bg_priority_=0;
+    NativeAdrenoSubmitBuffer submit_bufs_[NativeAdrenoAbiMaxBuffers]{};
     /* Scope on the shared ring and GPU space: this client's queues are the submit object's queues [queue_base_, +MaxQueues), and with a
      * window (window_bytes_ nonzero) every mapping must lie inside [window_start_, +window_bytes_), which GetDeviceInfo reports as the VA. */
     uint32_t queue_base_=0;
@@ -93,6 +97,11 @@ public:
     IOReturn freeBo(const NativeAdrenoAbiBoFree *);
     IOReturn submit(const NativeAdrenoAbiSubmit *,NativeAdrenoAbiSubmitReply *,
         const NativeAdrenoRingClock *);
+    IOReturn submitWire(const void *input,size_t input_size,NativeAdrenoAbiSubmitReply *,
+        const NativeAdrenoRingClock *);
+    IOReturn setPriority(const NativeAdrenoAbiPriority *);
+    IOReturn note(const NativeAdrenoAbiNote *);
+    IOReturn getSurfaceGen(const NativeAdrenoAbiSurfaceGenQuery *,NativeAdrenoAbiSurfaceGenReply *);
     IOReturn cpuMap(const NativeAdrenoAbiBoCpuMap *,NativeAdrenoAbiBoCpuMapReply *);
     IOReturn cpuUnmap(const NativeAdrenoAbiBoCpuUnmap *);
     IOReturn createQueue(NativeAdrenoAbiQueueReply *);
@@ -107,6 +116,7 @@ public:
         void *output,size_t output_size,const NativeAdrenoRingClock *);
     static size_t inputSize(uint32_t method);
     static size_t outputSize(uint32_t method);
+    static bool validInputSize(uint32_t method,size_t bytes);
     size_t liveObjects() const;
     /* Optional GPU timestamp source; absent means the method stays unsupported. */
     IOReturn attachTimer(const NativeAdrenoTimer *);

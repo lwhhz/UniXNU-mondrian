@@ -21,7 +21,7 @@ static volatile uint64_t k60_vm_maps, k60_vm_unmaps;
  * again). BoAlloc/BoFree/BoImport are 2/4/16 in NativeAdrenoABI.h: with maps outnumbering
  * unmaps 198 to 9, the next question is whether the translator never asks to free a buffer or
  * asks and is refused, and those three counters plus BoFree's last status answer it directly. */
-extern "C" {extern volatile uint32_t native_adreno_method_stats[20][4];}
+extern "C" {extern volatile uint32_t native_adreno_method_stats[24][4];}
 /* 1 once the board proved the GPU's cacheable inner-shareable accesses coherent with the CPU's caches in both directions (the A740's
  * ADRENO_QUIRK_HAS_CACHED_COHERENT behind the dma-coherent GPU SMMU, which Linux maps with IOMMU_CACHE): a mapping with write-back
  * attributes then needs no CPU cache maintenance. 0 keeps every mapping maintained as before. Counters: maintenance passes skipped for
@@ -165,7 +165,11 @@ IOReturn NativeAdrenoVm::preflight(const NativeAdrenoMemory *memory,unsigned upp
     const ArmSmmu4KLiveArena *a=regions_[upper].arena;
     if((iova&4095) || iova<a->iova || iova-a->iova>=a->bytes || memory->bytes()>a->bytes-(iova-a->iova))
         return kIOReturnBadArgument;
-    if(objects_>=NativeAdrenoVmMaxObjects || memory->spanCount()>capacity_-spanCount())return kIOReturnNoResources;
+    if(objects_>=NativeAdrenoVmMaxObjects || memory->spanCount()>capacity_-spanCount()) {
+        IOLog("K60-VM-FULL: obj=%zu/%zu spans=%zu+%zu/%zu bytes=%zu\n",
+              objects_,(size_t)NativeAdrenoVmMaxObjects,spanCount(),memory->spanCount(),capacity_,memory->bytes());
+        return kIOReturnNoResources;
+    }
     for(size_t i=0;i<spanCount();++i) {
         /* Native addresses may end at 2^64; compare offsets in the region. */
         if((i<lower_count_)==!upper && iova<=ranges_[i].iova+(ranges_[i].bytes-1) &&
@@ -432,6 +436,7 @@ IOReturn NativeAdrenoVm::sampleWord(uint64_t iova,uint32_t *cached,uint32_t *dra
     }
     return kIOReturnBadArgument;
 }
+uint64_t NativeAdrenoVm::mapCount() const {return k60_vm_maps;}
 IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const
 {
     if(!reset)return kIOReturnBadArgument;

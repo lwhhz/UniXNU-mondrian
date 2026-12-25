@@ -23,6 +23,10 @@ kern_return_t OSKextLoadKextWithIdentifier(const char *identifier);
 int PE_initialize_console(PE_Video *newInfo, int op);
 extern uintptr_t const k60_disp_init_start[] __asm__("section$start$__DATA$__k60_disp_init");
 extern uintptr_t const k60_disp_init_end[] __asm__("section$end$__DATA$__k60_disp_init");
+extern uintptr_t const k60_gpu_init_start[] __asm__("section$start$__DATA$__k60_gpu_init");
+extern uintptr_t const k60_gpu_init_end[] __asm__("section$end$__DATA$__k60_gpu_init");
+static volatile int g_k60_iogpu_loaded = 0;
+extern "C" int k60_iogpu_family_loaded(void) { return g_k60_iogpu_loaded; }
 
 IOService *native_legacy_display_allocate(void);
 
@@ -41,6 +45,12 @@ extern void k60_dump_msgsend_ring(void);
 extern void k60_list_launchdaemons(const char *path);
 extern void k60_dump_file(const char *path);
 extern void k60_applebacklight_stub_start(void);
+extern void k60_dsi_autorefresh_one(void);
+extern void k60_epss_poll(int initial);
+extern void k60_dpu_direct_init(void);
+extern uint32_t k60_dpu_smmu_fsr(void);
+extern volatile uint32_t native_legacy_direct[14];
+extern volatile uint32_t native_ufs_dpu_state;
 extern void k60_touch_probe_start(void);
 extern void k60_gpu_probe_start(void) __attribute__((weak_import));
 // Run 40: cryptex OS view state, exported by zzyb-native-cryptex-os-view.patch
@@ -89,6 +99,17 @@ static IOService *g_display = nullptr;
 static uint64_t k60_copy_count, k60_copy_us, k60_copy_bytes, k60_copy_max_us;
 static uint64_t k60_copy_over_16ms, k60_copy_over_33ms, k60_copy_over_100ms;
 static uint64_t k60_present_count, k60_present_last, k60_present_max_gap_us;
+static uint64_t k60_gap_le18, k60_gap_le26, k60_gap_le35, k60_gap_le50, k60_gap_le100, k60_gap_le500, k60_gap_gt500;
+// Swap phase pacing breakdown (validate -> transfer -> retire -> next validate).
+static uint64_t k60_ts_val, k60_ts_kick, k60_ts_m0, k60_ts_m1, k60_ts_f1, k60_ts_cstart, k60_ts_cend, k60_ts_xfer, k60_ts_ret;
+static uint64_t k60_v2x_sum, k60_v2x_cnt, k60_v2x_max;
+static uint64_t k60_v2k_sum, k60_v2k_cnt, k60_v2k_max;
+static uint64_t k60_map_sum, k60_map_cnt, k60_map_max;
+static uint64_t k60_fls_sum, k60_fls_cnt, k60_fls_max;
+static uint64_t k60_k2c_sum, k60_k2c_cnt, k60_k2c_max;
+static uint64_t k60_c2x_sum, k60_c2x_cnt, k60_c2x_max;
+static uint64_t k60_x2r_sum, k60_x2r_cnt, k60_x2r_max;
+static uint64_t k60_r2v_sum, k60_r2v_cnt, k60_r2v_max;
 
 static uint64_t k60_display_clock(void) {
     uint64_t ticks;
@@ -132,6 +153,56 @@ static void k60_display_performance(void) {
                count, count ? (copy_us - previous_us) / count : 0, maximum,
                bytes - previous_bytes, over16 - previous_16ms, over33 - previous_33ms,
                over100 - previous_100ms, gap);
+        const uint64_t g18 = __atomic_exchange_n(&k60_gap_le18, 0, __ATOMIC_RELAXED);
+        const uint64_t g26 = __atomic_exchange_n(&k60_gap_le26, 0, __ATOMIC_RELAXED);
+        const uint64_t g35 = __atomic_exchange_n(&k60_gap_le35, 0, __ATOMIC_RELAXED);
+        const uint64_t g50 = __atomic_exchange_n(&k60_gap_le50, 0, __ATOMIC_RELAXED);
+        const uint64_t g100 = __atomic_exchange_n(&k60_gap_le100, 0, __ATOMIC_RELAXED);
+        const uint64_t g500 = __atomic_exchange_n(&k60_gap_le500, 0, __ATOMIC_RELAXED);
+        const uint64_t ggt = __atomic_exchange_n(&k60_gap_gt500, 0, __ATOMIC_RELAXED);
+        if (presents > previous_presents) {
+            printf("K60-GAPS: le18=%llu le26=%llu le35=%llu le50=%llu le100=%llu le500=%llu gt500=%llu\n",
+                   g18, g26, g35, g50, g100, g500, ggt);
+        }
+        const uint64_t v2x_c = __atomic_exchange_n(&k60_v2x_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t v2x_s = __atomic_exchange_n(&k60_v2x_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t v2x_m = __atomic_exchange_n(&k60_v2x_max, 0, __ATOMIC_RELAXED);
+        const uint64_t x2r_c = __atomic_exchange_n(&k60_x2r_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t x2r_s = __atomic_exchange_n(&k60_x2r_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t x2r_m = __atomic_exchange_n(&k60_x2r_max, 0, __ATOMIC_RELAXED);
+        const uint64_t r2v_c = __atomic_exchange_n(&k60_r2v_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t r2v_s = __atomic_exchange_n(&k60_r2v_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t r2v_m = __atomic_exchange_n(&k60_r2v_max, 0, __ATOMIC_RELAXED);
+        if (v2x_c || x2r_c || r2v_c) {
+            printf("K60-PACE: v2x=%llu/%llu(n=%llu) x2r=%llu/%llu(n=%llu) r2v=%llu/%llu(n=%llu) us\n",
+                   v2x_c ? v2x_s / v2x_c : 0ULL, v2x_m, v2x_c,
+                   x2r_c ? x2r_s / x2r_c : 0ULL, x2r_m, x2r_c,
+                   r2v_c ? r2v_s / r2v_c : 0ULL, r2v_m, r2v_c);
+        }
+        const uint64_t v2k_c = __atomic_exchange_n(&k60_v2k_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t v2k_s = __atomic_exchange_n(&k60_v2k_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t v2k_m = __atomic_exchange_n(&k60_v2k_max, 0, __ATOMIC_RELAXED);
+        const uint64_t k2c_c = __atomic_exchange_n(&k60_k2c_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t k2c_s = __atomic_exchange_n(&k60_k2c_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t k2c_m = __atomic_exchange_n(&k60_k2c_max, 0, __ATOMIC_RELAXED);
+        const uint64_t c2x_c = __atomic_exchange_n(&k60_c2x_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t c2x_s = __atomic_exchange_n(&k60_c2x_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t c2x_m = __atomic_exchange_n(&k60_c2x_max, 0, __ATOMIC_RELAXED);
+        const uint64_t map_c = __atomic_exchange_n(&k60_map_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t map_s = __atomic_exchange_n(&k60_map_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t map_m = __atomic_exchange_n(&k60_map_max, 0, __ATOMIC_RELAXED);
+        const uint64_t fls_c = __atomic_exchange_n(&k60_fls_cnt, 0, __ATOMIC_RELAXED);
+        const uint64_t fls_s = __atomic_exchange_n(&k60_fls_sum, 0, __ATOMIC_RELAXED);
+        const uint64_t fls_m = __atomic_exchange_n(&k60_fls_max, 0, __ATOMIC_RELAXED);
+        if (v2k_c || map_c || fls_c || k2c_c || c2x_c) {
+            printf("K60-SPLIT: v2k=%llu/%llu map=%llu/%llu fls=%llu/%llu pre=%llu/%llu unm=%llu/%llu (n=%llu) us\n",
+                   v2k_c ? v2k_s / v2k_c : 0ULL, v2k_m,
+                   map_c ? map_s / map_c : 0ULL, map_m,
+                   fls_c ? fls_s / fls_c : 0ULL, fls_m,
+                   k2c_c ? k2c_s / k2c_c : 0ULL, k2c_m,
+                   c2x_c ? c2x_s / c2x_c : 0ULL, c2x_m,
+                   v2k_c);
+        }
     }
     previous_time = now;
     previous_copies = copies;
@@ -177,78 +248,30 @@ static void k60_disp_heartbeat_thread(void *arg, wait_result_t wres) {
                    (unsigned long long)k60_disp_last_surf_stride);
         }
         k60_print_live_daemons();
-
-        // Run 34 sampling fix: Run 33 gated the UI stack sampler on transfers <= 2,
-        // but the boot froze at transfers == 3, so the sampler never fired and we
-        // got zero stacks. Now sample on a real stall (120s without a new frame)
-        // plus fixed checkpoints, bounded to 6 dumps per boot.
-        static uint32_t k60_last_xfer = 0xffffffffU;
-        static unsigned k60_stall_ticks = 0;
-        static unsigned k60_samples = 0;
-        if (k60_disp_transfers == k60_last_xfer) {
-            k60_stall_ticks++;
-        } else {
-            k60_stall_ticks = 0;
-            k60_last_xfer = k60_disp_transfers;
-        }
-        bool due = false;
-        if (tick >= 8 && k60_samples < 6) {
-            if (k60_stall_ticks == 8) {
-                due = true;
-            } else if (tick == 20 || tick == 40 || tick == 60 || tick == 80) {
-                due = true;
-            }
-        }
-        if (due) {
-            printf("K60-STACK-TRIG: tick=%u xfer=%u stall=%u sample=%u\n",
-                   tick, (unsigned)k60_disp_transfers, k60_stall_ticks, k60_samples + 1);
-            k60_sample_ui_stacks();
-            // Run 44: show which messages SpringBoard was sending around the stall
-            k60_dump_msgsend_ring();
-            k60_samples++;
+        k60_epss_poll(0);
+        if (native_ufs_dpu_state & 0x80000000u) {
+            printf("K60-DIRECT: flips=%u map=%u fail=%u tmo=%u lmax=%u lsum=%u ev=%u boot=%u fw=%u fmax=%u fsr=0x%x\n",
+                   (unsigned)native_legacy_direct[0], (unsigned)native_legacy_direct[1],
+                   (unsigned)native_legacy_direct[2], (unsigned)native_legacy_direct[3],
+                   (unsigned)native_legacy_direct[4], (unsigned)native_legacy_direct[5],
+                   (unsigned)native_legacy_direct[6], (unsigned)native_legacy_direct[8],
+                   (unsigned)native_legacy_direct[9], (unsigned)native_legacy_direct[11],
+                   (unsigned)k60_dpu_smmu_fsr());
         }
 
-        // Run 35: dump the last 64 exec()s at 300s and 450s.  Bracketing the
-        // AMFI "Constraint not matched" lines by exec sequence number tells us
-        // which launch the constraint check is rejecting.
-        if (tick == 20 || tick == 30) {
-            k60_dump_exec_ring();
-        }
-
-        // Run 37: list the launchd job plists the device actually sees, so the
-        // "should run" set can be diffed against the spawn ring.
-        if (tick == 12 || tick == 30) {
+        // Disabled obsolete Run 34-47 periodic serial dumps (they synchronously
+        // stalled UI for ~56s at t=300/450/465s). Keep K60-PERF/K60-DISP-LIVE.
+        if (tick == 12) {
             printf("K60-CRYPTEX stage=%d status=%d\n",
                    (int)native_cryptex_os_stage, (int)native_cryptex_os_status);
-            // Run 47: what does the identity chain actually report?  hw.target
-            // returning EINVAL is a known launchd/SpringBoard killer elsewhere.
-            if (tick == 12) {
-                char k60_tgt[64] = {0}, k60_prod[64] = {0};
-                char k60_mach[64] = {0}, k60_model[64] = {0};
-                unsigned int ok_t = PEGetTargetName(k60_tgt, 63);
-                unsigned int ok_p = PEGetProductName(k60_prod, 63);
-                unsigned int ok_m = PEGetMachineName(k60_mach, 63);
-                unsigned int ok_o = PEGetModelName(k60_model, 63);
-                printf("K60-HWID target=%u:%s product=%u:%s machine=%u:%s model=%u:%s\n",
-                       ok_t, k60_tgt, ok_p, k60_prod, ok_m, k60_mach, ok_o, k60_model);
-            }
-            // Run 41: did the 0218 init block (keybag write + cryptex view) ever run?
-            k60_list_launchdaemons("/private/var/keybags");
-            k60_dump_file("/private/var/keybags/systembag.kb");
-            k60_list_launchdaemons("/private/preboot/Cryptexes/OS/System/Library/LaunchAgents");
-            // Run 44: control group - LaunchDaemons is known to hold ~622 entries.
-            // If this still lists entries after the cryptex view exists, then
-            // LaunchAgents really is empty; if it collapsed to 0, the union view
-            // is what broke, not the directory content.
-            k60_list_launchdaemons("/System/Library/LaunchDaemons");
-            k60_list_launchdaemons("/System/Library/LaunchAgents");
-        }
-
-        // Run 38: dump the job plists that matter for the stall, byte-exact.
-        if (tick == 31) {
-            k60_dump_file("/System/Library/LaunchDaemons/com.apple.SpringBoard.plist");
-            k60_dump_file("/System/Library/LaunchDaemons/com.apple.purplebuddy.budd.plist");
-            k60_dump_file("/System/Library/LaunchDaemons/com.apple.watchdogd.plist");
+            char k60_tgt[64] = {0}, k60_prod[64] = {0};
+            char k60_mach[64] = {0}, k60_model[64] = {0};
+            unsigned int ok_t = PEGetTargetName(k60_tgt, 63);
+            unsigned int ok_p = PEGetProductName(k60_prod, 63);
+            unsigned int ok_m = PEGetMachineName(k60_mach, 63);
+            unsigned int ok_o = PEGetModelName(k60_model, 63);
+            printf("K60-HWID target=%u:%s product=%u:%s machine=%u:%s model=%u:%s\n",
+                   ok_t, k60_tgt, ok_p, k60_prod, ok_m, k60_mach, ok_o, k60_model);
         }
     }
 }
@@ -297,7 +320,17 @@ __attribute__((noreturn)) void native_legacy_backend_guard(unsigned slot, void *
           slot, self, lr);
 }
 
+static uintptr_t g_gop_va = 0;
+static uint64_t g_gop_len = 0;
+static uint32_t g_gop_w = 0, g_gop_h = 0;
+
 bool native_legacy_gop_mapping_observed(IOService *disp, IOMemoryMap *map, uint32_t w, uint32_t h) {
+    if (map) {
+        g_gop_va = (uintptr_t)map->getVirtualAddress();
+        g_gop_len = (uint64_t)map->getLength();
+        g_gop_w = w;
+        g_gop_h = h;
+    }
     printf("K60-DISP: GOP mapped disp=%p %ux%u pa=0x%llx va=0x%llx len=0x%llx\n",
            disp, w, h,
            map ? (unsigned long long)map->getPhysicalAddress() : 0ULL,
@@ -312,6 +345,51 @@ void native_legacy_registration_observed(IOService *disp) {
 }
 
 void native_legacy_swap_stage(unsigned stage) { (void)stage; }
+
+void native_legacy_swap_phase(unsigned phase) {
+    const uint64_t now = k60_display_clock();
+    if (phase == 1) {
+        const uint64_t prev = __atomic_load_n(&k60_ts_val, __ATOMIC_RELAXED);
+        if (prev && now > prev) {
+            const uint64_t us = k60_display_microseconds(now - prev);
+            __atomic_fetch_add(&k60_v2k_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_v2k_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_v2k_max, us);
+        }
+        __atomic_store_n(&k60_ts_kick, now, __ATOMIC_RELAXED);
+    } else if (phase == 4) {
+        __atomic_store_n(&k60_ts_m0, now, __ATOMIC_RELAXED);
+    } else if (phase == 5) {
+        const uint64_t prev = __atomic_load_n(&k60_ts_m0, __ATOMIC_RELAXED);
+        if (prev && now > prev) {
+            const uint64_t us = k60_display_microseconds(now - prev);
+            __atomic_fetch_add(&k60_map_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_map_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_map_max, us);
+        }
+        __atomic_store_n(&k60_ts_m1, now, __ATOMIC_RELAXED);
+    } else if (phase == 6) {
+        const uint64_t prev = __atomic_load_n(&k60_ts_m1, __ATOMIC_RELAXED);
+        if (prev && now > prev) {
+            const uint64_t us = k60_display_microseconds(now - prev);
+            __atomic_fetch_add(&k60_fls_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_fls_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_fls_max, us);
+        }
+        __atomic_store_n(&k60_ts_f1, now, __ATOMIC_RELAXED);
+    } else if (phase == 2) {
+        const uint64_t prev = __atomic_load_n(&k60_ts_f1, __ATOMIC_RELAXED);
+        if (prev && now > prev) {
+            const uint64_t us = k60_display_microseconds(now - prev);
+            __atomic_fetch_add(&k60_k2c_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_k2c_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_k2c_max, us);
+        }
+        __atomic_store_n(&k60_ts_cstart, now, __ATOMIC_RELAXED);
+    } else if (phase == 3) {
+        __atomic_store_n(&k60_ts_cend, now, __ATOMIC_RELAXED);
+    }
+}
 
 void native_legacy_client_enter(task_t task, uint32_t type) {
     if (k60_disp_clients < 6) {
@@ -336,21 +414,38 @@ void native_legacy_pm_observed(unsigned step, IOReturn status, unsigned long ord
 
 void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx,
                                   uint64_t miny, uint64_t maxx, uint64_t maxy) {
-    if (k60_disp_transfers < 4) {
-        kprintf("K60-DISP: frame kind=%u nonblack=%llu bbox=[%llu,%llu..%llu,%llu]\n",
-                kind, (unsigned long long)count,
-                (unsigned long long)minx, (unsigned long long)miny,
-                (unsigned long long)maxx, (unsigned long long)maxy);
+    if (k60_disp_transfers < 12 || k60_disp_transfers == 30) {
+        printf("K60-DISP: frame #%u kind=%u nonblack=%llu bbox=[%llu,%llu..%llu,%llu]\n",
+               (unsigned)k60_disp_transfers, kind, (unsigned long long)count,
+               (unsigned long long)minx, (unsigned long long)miny,
+               (unsigned long long)maxx, (unsigned long long)maxy);
     }
 }
 
 void native_legacy_frame_colors_observed(const uint32_t *colors, const uint64_t *counts, uint64_t other) {
-    (void)colors; (void)counts; (void)other;
+    if ((k60_disp_transfers < 12 || k60_disp_transfers == 30) && colors && counts) {
+        printf("K60-DISP: colors #%u [0x%08x:%llu 0x%08x:%llu 0x%08x:%llu 0x%08x:%llu other:%llu]\n",
+               (unsigned)k60_disp_transfers,
+               colors[0], (unsigned long long)counts[0],
+               colors[1], (unsigned long long)counts[1],
+               colors[2], (unsigned long long)counts[2],
+               colors[3], (unsigned long long)counts[3],
+               (unsigned long long)other);
+    }
 }
 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason,
                                             const void *req, const void *surf) {
     if (accepted) {
+        const uint64_t now = k60_display_clock();
+        const uint64_t prev_ret = __atomic_load_n(&k60_ts_ret, __ATOMIC_RELAXED);
+        if (prev_ret && now > prev_ret) {
+            const uint64_t us = k60_display_microseconds(now - prev_ret);
+            __atomic_fetch_add(&k60_r2v_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_r2v_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_r2v_max, us);
+        }
+        __atomic_store_n(&k60_ts_val, now, __ATOMIC_RELAXED);
         k60_disp_swaps_ok = k60_disp_swaps_ok + 1;
         if (k60_disp_swaps_ok <= 3) {
             kprintf("K60-DISP: swap validated #%u reason=%u req=%p surf=%p\n",
@@ -437,14 +532,54 @@ void native_legacy_transfer_observed(IOReturn status, const void *req, uint64_t 
     k60_disp_last_xfer_rc = (uint32_t)status;
     if (status == kIOReturnSuccess) {
         const uint64_t now = k60_display_clock();
+        const uint64_t prev_cend = __atomic_load_n(&k60_ts_cend, __ATOMIC_RELAXED);
+        if (prev_cend && now > prev_cend) {
+            const uint64_t us = k60_display_microseconds(now - prev_cend);
+            __atomic_fetch_add(&k60_c2x_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_c2x_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_c2x_max, us);
+        }
+        const uint64_t prev_val = __atomic_load_n(&k60_ts_val, __ATOMIC_RELAXED);
+        if (prev_val && now > prev_val) {
+            const uint64_t us = k60_display_microseconds(now - prev_val);
+            __atomic_fetch_add(&k60_v2x_sum, us, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&k60_v2x_cnt, 1, __ATOMIC_RELAXED);
+            k60_display_maximum(&k60_v2x_max, us);
+        }
+        __atomic_store_n(&k60_ts_xfer, now, __ATOMIC_RELAXED);
         const uint64_t previous = __atomic_exchange_n(&k60_present_last, now, __ATOMIC_RELAXED);
-        if (previous) k60_display_maximum(&k60_present_max_gap_us,
-                                         k60_display_microseconds(now - previous));
+        if (previous) {
+            const uint64_t gap_us = k60_display_microseconds(now - previous);
+            k60_display_maximum(&k60_present_max_gap_us, gap_us);
+            if (gap_us <= 18000) __atomic_fetch_add(&k60_gap_le18, 1, __ATOMIC_RELAXED);
+            else if (gap_us <= 26000) __atomic_fetch_add(&k60_gap_le26, 1, __ATOMIC_RELAXED);
+            else if (gap_us <= 35000) __atomic_fetch_add(&k60_gap_le35, 1, __ATOMIC_RELAXED);
+            else if (gap_us <= 50000) __atomic_fetch_add(&k60_gap_le50, 1, __ATOMIC_RELAXED);
+            else if (gap_us <= 100000) __atomic_fetch_add(&k60_gap_le100, 1, __ATOMIC_RELAXED);
+            else if (gap_us <= 500000) __atomic_fetch_add(&k60_gap_le500, 1, __ATOMIC_RELAXED);
+            else __atomic_fetch_add(&k60_gap_gt500, 1, __ATOMIC_RELAXED);
+        }
         __atomic_fetch_add(&k60_present_count, 1, __ATOMIC_RELAXED);
     }
     if (k60_disp_transfers <= 5 || status != kIOReturnSuccess) {
         printf("K60-DISP: transfer #%u status=0x%x req=%p bytes=%llu\n",
                (unsigned)k60_disp_transfers, (unsigned)status, req, (unsigned long long)bytes);
+    }
+    if (status == kIOReturnSuccess && g_gop_va && g_gop_len >= 4096 &&
+        (k60_disp_transfers == 1 || k60_disp_transfers == 2 || k60_disp_transfers == 5 ||
+         k60_disp_transfers == 50 || k60_disp_transfers == 200 || k60_disp_transfers == 500)) {
+        const volatile uint32_t *px = (const volatile uint32_t *)g_gop_va;
+        const uint64_t nwords = g_gop_len / 4;
+        const uint64_t step = nwords > 1024 ? (nwords / 1024) : 1;
+        unsigned nz_raw = 0, nz_rgb = 0;
+        for (uint64_t i = 0; i < nwords; i += step) {
+            uint32_t v = px[i];
+            if (v) nz_raw++;
+            if (v & 0x00ffffffu) nz_rgb++;
+        }
+        printf("K60-DISP: gop #%u nz_raw=%u nz_rgb=%u p0=0x%08x pC=0x%08x pQ=0x%08x pE=0x%08x\n",
+               (unsigned)k60_disp_transfers, nz_raw, nz_rgb,
+               px[0], px[nwords / 2], px[nwords * 3 / 4], px[nwords - 1]);
     }
 }
 
@@ -461,6 +596,15 @@ void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes) {
 
 void native_legacy_retirement_observed(IOService *disp) {
     (void)disp;
+    const uint64_t now = k60_display_clock();
+    const uint64_t prev_xfer = __atomic_load_n(&k60_ts_xfer, __ATOMIC_RELAXED);
+    if (prev_xfer && now > prev_xfer) {
+        const uint64_t us = k60_display_microseconds(now - prev_xfer);
+        __atomic_fetch_add(&k60_x2r_sum, us, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&k60_x2r_cnt, 1, __ATOMIC_RELAXED);
+        k60_display_maximum(&k60_x2r_max, us);
+    }
+    __atomic_store_n(&k60_ts_ret, now, __ATOMIC_RELAXED);
     k60_disp_retires = k60_disp_retires + 1;
     if (k60_disp_retires <= 3) {
         kprintf("K60-DISP: swap retired #%u\n", (unsigned)k60_disp_retires);
@@ -478,8 +622,11 @@ void native_legacy_gpu_fallback_observed(int status) { (void)status; }
 void native_legacy_vsync_observed(unsigned event, unsigned hz) {
     if (event == 1) {
         k60_disp_vsyncs = k60_disp_vsyncs + 1;
-    } else if (event == 4 || event == 0) {
-        kprintf("K60-DISP: vsync event=%u hz=%u\n", event, hz);
+    } else {
+        static uint32_t g_vs_logs = 0;
+        if (__atomic_fetch_add(&g_vs_logs, 1, __ATOMIC_RELAXED) < 16) {
+            printf("K60-DISP: vsync event=%u hz=%u\n", event, hz);
+        }
     }
 }
 
@@ -498,8 +645,9 @@ void native_legacy_display_late_probe(void) {
 
     kern_return_t surf_kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     kern_return_t gfx_kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
-    printf("K60-DISP: load IOSurface=0x%x IOMobileGraphicsFamily=0x%x\n",
-           (unsigned)surf_kr, (unsigned)gfx_kr);
+    kern_return_t gpu_kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
+    printf("K60-DISP: load IOSurface=0x%x IOMobileGraphicsFamily=0x%x IOGPUFamily=0x%x\n",
+           (unsigned)surf_kr, (unsigned)gfx_kr, (unsigned)gpu_kr);
     if (gfx_kr != KERN_SUCCESS) {
         return;
     }
@@ -517,6 +665,16 @@ void native_legacy_display_late_probe(void) {
             void (*ctor)(void) = (void (*)(void))ptrauth_sign_unauthenticated(raw, ptrauth_key_asia, 0);
             ctor();
         }
+    }
+    if (gpu_kr == KERN_SUCCESS) {
+        for (const uintptr_t *p = k60_gpu_init_start; p < k60_gpu_init_end; ++p) {
+            void *raw = ptrauth_strip((void *)(*p), ptrauth_key_asia);
+            if (raw) {
+                void (*ctor)(void) = (void (*)(void))ptrauth_sign_unauthenticated(raw, ptrauth_key_asia, 0);
+                ctor();
+            }
+        }
+        g_k60_iogpu_loaded = 1;
     }
     IOReturn post_rc = OSMetaClass::postModLoad(mod_handle);
     if (post_rc != kIOReturnSuccess) {
@@ -583,6 +741,9 @@ void native_legacy_display_late_probe(void) {
     g_provider = provider;
     k60_disp_stage = 3;
 
+    k60_dsi_autorefresh_one();
+    k60_dpu_direct_init();
+    k60_epss_poll(1);
     IOService *display = native_legacy_display_allocate();
     if (!display) {
         kprintf("K60-DISP: native_legacy_display_allocate failed\n");

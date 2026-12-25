@@ -20,5 +20,6 @@ size_t native_bridge_metal_telemetry(char *out, size_t size);
 struct NmbShaderCacheStats;
 bool native_bridge_metal_shader_cache_stats(struct NmbShaderCacheStats *out);
 bool native_bridge_metal_work_stats(uint64_t out[10]);
+int native_bridge_metal_last_open_step(void);
 }
 #endif

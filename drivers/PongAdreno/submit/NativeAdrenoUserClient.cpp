@@ -18,8 +18,8 @@ static void noteImportState(uint64_t handle,uint64_t state)
     for(unsigned i=0;i<8;++i)if(native_adreno_import_live[3+i*4+2]==handle) {native_adreno_import_live[3+i*4+3]=state;return;}
 }
 extern "C" volatile uint32_t native_adreno_io_coherent;
-/* Per kernel method: [method][0] calls, [1] calls that returned non-zero, [2] last status, [3] total time (us, 32-bit). Method numbers are the ABI's (1..16). */
-extern "C" {extern uint64_t (*native_adreno_vm_now_us)(void);volatile uint32_t native_adreno_method_stats[20][4];volatile uint32_t native_adreno_map_fail[7][2];}
+/* Per kernel method: [method][0] calls, [1] calls that returned non-zero, [2] last status, [3] total time (us, 32-bit). Method numbers are the ABI's (1..21). */
+extern "C" {extern uint64_t (*native_adreno_vm_now_us)(void);volatile uint32_t native_adreno_method_stats[24][4];volatile uint32_t native_adreno_map_fail[7][2];}
 static void noteImport(IOReturn status,uint32_t stage,uint64_t bytes,uint64_t address)
 {
     if(!status)return;
@@ -41,7 +41,7 @@ void NativeAdrenoUserClient::clear(Entry &entry)
 {
     entry.handle=0;entry.mapped=0;entry.iova=0;entry.used=false;
     entry.mapped_state=false;entry.unreleasable=false;entry.imported=false;entry.metadata_bytes=0;
-    entry.token=0;entry.mapping_leases=0;
+    entry.token=0;entry.mapping_leases=0;entry.surface_gen=0;
 }
 NativeAdrenoUserClient::Entry *NativeAdrenoUserClient::free()
 {
@@ -64,7 +64,7 @@ IOReturn NativeAdrenoUserClient::open(uint32_t abi_version,NativeAdrenoVm *vm,
     NativeAdrenoSubmit *submit,NativeAdrenoRing *ring,uint32_t input_bits,uint32_t output_bits)
 {
     if(open_ || vm_ || submit_)return kIOReturnBusy;
-    if(abi_version!=NativeAdrenoAbiVersion)return kIOReturnUnsupported;
+    if(abi_version!=NativeAdrenoAbiVersionLegacy && abi_version!=NativeAdrenoAbiVersion)return kIOReturnUnsupported;
     if(!vm || !submit || !ring || input_bits<31 || input_bits>48 ||
         output_bits<32 || output_bits>48 || vm->poisoned() || submit->poisoned() ||
         ring->poisoned())return kIOReturnBadArgument;
@@ -73,6 +73,7 @@ IOReturn NativeAdrenoUserClient::open(uint32_t abi_version,NativeAdrenoVm *vm,
     memset(entries_,0,sizeof(Entry)*NativeAdrenoClientMaxObjects);
     entry_count_=NativeAdrenoClientMaxObjects;
     vm_=vm;submit_=submit;ring_=ring;input_bits_=input_bits;output_bits_=output_bits;
+    abi_version_=abi_version;fg_priority_=0;bg_priority_=0;
     next_handle_=1;open_=true;
     queues_[0]={0,true};
     /* Each client is a new GPU context for the CP: its first submission clears the BR/BV synchronization state. */
@@ -139,7 +140,7 @@ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
     if(!params)return kIOReturnBadArgument;
     *params={};
     if(!open_)return kIOReturnNotReady;
-    params->abi_version=NativeAdrenoAbiVersion;
+    params->abi_version=abi_version_;
     params->input_bits=input_bits_;params->output_bits=output_bits_;
     params->flags=NativeAdrenoParamsHostImport;params->max_bo_bytes=UINT64_C(1)<<NativeAdrenoAbiMaxBoBytesShift;
     return kIOReturnSuccess;
@@ -242,9 +243,22 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
     if(!open_)return kIOReturnNotReady;
     if(!(request->permissions&1) || (request->permissions&~3u) || request->writeback>1 ||
         (request->shareability!=2 && request->shareability!=3) || request->reserved ||
-        (request->iova&4095))return kIOReturnBadArgument;
+        (request->iova&4095)) {
+        static uint32_t g_m3_arg=0;
+        if(__atomic_fetch_add(&g_m3_arg,1,__ATOMIC_RELAXED)<8)
+            IOLog("K60-GPU-M3: bad arg iova=0x%llx perm=0x%x wb=%u sh=%u res=0x%x\n",
+                  (unsigned long long)request->iova,request->permissions,request->writeback,
+                  request->shareability,request->reserved);
+        return kIOReturnBadArgument;
+    }
     Entry *entry=find(request->handle);
-    if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    if(!entry || entry->unreleasable) {
+        static uint32_t g_m3_ent=0;
+        if(__atomic_fetch_add(&g_m3_ent,1,__ATOMIC_RELAXED)<8)
+            IOLog("K60-GPU-M3: bad handle=0x%llx entry=%d unrel=%d\n",
+                  (unsigned long long)request->handle,entry!=nullptr,entry?entry->unreleasable:0);
+        return kIOReturnBadArgument;
+    }
     if(entry->mapped_state)return kIOReturnBusy;
     const uint64_t end=request->iova+entry->memory.bytes();
     if(window_bytes_ && (request->iova<window_start_ || end<request->iova || end>window_start_+window_bytes_)) {
@@ -255,6 +269,11 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
             native_adreno_window_overflow[slot][1]=uint32_t(entry->memory.bytes()>>10);
             native_adreno_window_overflow[slot][2]=uint32_t(end>>20);
         }
+        static uint32_t g_m3_win=0;
+        if(__atomic_fetch_add(&g_m3_win,1,__ATOMIC_RELAXED)<8)
+            IOLog("K60-GPU-M3: oob slot=%u iova=0x%llx len=0x%llx win=0x%llx+0x%llx\n",
+                  slot,(unsigned long long)request->iova,(unsigned long long)entry->memory.bytes(),
+                  (unsigned long long)window_start_,(unsigned long long)window_bytes_);
         return kIOReturnBadArgument;
     }
     uint64_t handle=0;
@@ -266,9 +285,24 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
     /* Only memory the GPU never writes is mapped coherent: sysmem passes written through write-back inner-shareable mappings stopped
      * the GPU inside its end-of-pass cache clean (BR and BV idle at the clean events), while non-coherent mappings never did. */
     const bool coherent=entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u);
-    const IOReturn status=vm_->map(&entry->memory,0,request->iova,permissions,
+    IOReturn status=vm_->map(&entry->memory,0,request->iova,permissions,
         coherent?1u:request->writeback,coherent?3u:request->shareability,&handle);
-    if(status)return status;
+    if(status==kIOReturnBadArgument && coherent) {
+        /* A peer client may already hold this physical IOSurface mapped RW non-coherent (wb=0, sh=2).
+         * Match the caller's non-coherent attributes instead of failing the import with alias conflict. */
+        status=vm_->map(&entry->memory,0,request->iova,permissions,
+            request->writeback,request->shareability,&handle);
+    }
+    if(status) {
+        static uint32_t g_m3_vm=0;
+        if(__atomic_fetch_add(&g_m3_vm,1,__ATOMIC_RELAXED)<8)
+            IOLog("K60-GPU-M3: vm->map rc=0x%x slot=%u iova=0x%llx len=0x%llx perm=%u/%u wb=%u sh=%u imp=%d coh=%d\n",
+                  (unsigned)status,queue_base_/NativeAdrenoAbiMaxQueues,
+                  (unsigned long long)request->iova,(unsigned long long)entry->memory.bytes(),
+                  request->permissions,permissions,request->writeback,request->shareability,
+                  entry->memory.imported(),coherent);
+        return status;
+    }
     entry->mapped=handle;entry->iova=request->iova;entry->mapped_state=true;
     if(end>window_peak_)window_peak_=end;
     if(window_bytes_ && window_peak_>window_start_)clientStats(queue_base_,window_bytes_)[5]=(uint32_t)((window_peak_-window_start_)>>20);
@@ -308,34 +342,76 @@ IOReturn NativeAdrenoUserClient::freeBo(const NativeAdrenoAbiBoFree *request)
 IOReturn NativeAdrenoUserClient::submit(const NativeAdrenoAbiSubmit *request,
     NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock)
 {
-    if(!request || !reply)return kIOReturnBadArgument;reply->fence=0;
+    return submitWire(request,sizeof(NativeAdrenoAbiSubmit),reply,clock);
+}
+IOReturn NativeAdrenoUserClient::submitWire(const void *input,size_t input_size,
+    NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock)
+{
+    if(!input || !reply)return kIOReturnBadArgument;reply->fence=0;
     if(!open_)return kIOReturnNotReady;
-    if(!request->buffer_count || request->buffer_count>NativeAdrenoAbiMaxBuffers ||
-        request->reserved)return kIOReturnBadArgument;
-    if(request->queue>=NativeAdrenoAbiMaxQueues || !queues_[request->queue].active)
+    uint32_t max_buffers=0;
+    if(input_size==sizeof(NativeAdrenoAbiSubmitLegacy))max_buffers=NativeAdrenoAbiMaxBuffersLegacy;
+    else if(input_size==sizeof(NativeAdrenoAbiSubmit))max_buffers=NativeAdrenoAbiMaxBuffers;
+    else return kIOReturnBadArgument;
+    struct Header {uint32_t buffer_count,reserved;uint64_t queue,wait_fence,wait_timeout_ns;};
+    static_assert(sizeof(Header)==32,"submit header size");
+    Header hdr{};
+    memcpy(&hdr,input,sizeof(hdr));
+    if(!hdr.buffer_count || hdr.buffer_count>max_buffers || hdr.reserved)return kIOReturnBadArgument;
+    if(hdr.queue>=NativeAdrenoAbiMaxQueues || !queues_[hdr.queue].active)
         return kIOReturnBadArgument;
-    if(request->wait_fence) {
+    if(hdr.wait_fence) {
         if(!clock)return kIOReturnBadArgument;
-        const uint32_t wait_us=request->wait_timeout_ns==0?0:
-            (request->wait_timeout_ns>UINT64_C(0xffffffff)*1000u?0xffffffffu:
-            (uint32_t)(request->wait_timeout_ns/1000));
-        const IOReturn waited=submit_->observeFence((uint32_t)request->wait_fence,clock,wait_us);
+        const uint32_t wait_us=hdr.wait_timeout_ns==0?0:
+            (hdr.wait_timeout_ns>UINT64_C(0xffffffff)*1000u?0xffffffffu:
+            (uint32_t)(hdr.wait_timeout_ns/1000));
+        const IOReturn waited=submit_->observeFence((uint32_t)hdr.wait_fence,clock,wait_us);
         if(waited)return waited;
     }
-    NativeAdrenoSubmitBuffer buffers[NativeAdrenoAbiMaxBuffers];
-    for(uint32_t i=0;i<request->buffer_count;++i) {
-        const NativeAdrenoAbiSubmitBuffer &wire=request->buffers[i];
+    const auto *wires=reinterpret_cast<const uint8_t *>(input)+sizeof(Header);
+    for(uint32_t i=0;i<hdr.buffer_count;++i) {
+        NativeAdrenoAbiSubmitBuffer wire{};
+        memcpy(&wire,wires+i*sizeof(wire),sizeof(wire));
         if(!wire.bytes || (wire.bytes&3))return kIOReturnBadArgument;
         Entry *entry=find(wire.handle);
         if(!entry || !entry->mapped_state)return kIOReturnBadArgument;
-        buffers[i]={entry->mapped,wire.iova,(size_t)wire.bytes};
+        submit_bufs_[i]={entry->mapped,wire.iova,(size_t)wire.bytes};
     }
     uint32_t fence=0;
     used_=true;
-    const IOReturn status=submit_->submit(buffers,request->buffer_count,
-        queue_base_+static_cast<uint32_t>(request->queue),&fence);
+    const IOReturn status=submit_->submit(submit_bufs_,hdr.buffer_count,
+        queue_base_+static_cast<uint32_t>(hdr.queue),&fence);
     if(status)return status;
     reply->fence=fence;
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoUserClient::setPriority(const NativeAdrenoAbiPriority *request)
+{
+    if(!request)return kIOReturnBadArgument;
+    if(!open_)return kIOReturnNotReady;
+    if(request->foreground>3u || request->background>3u)return kIOReturnBadArgument;
+    fg_priority_=request->foreground;bg_priority_=request->background;
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoUserClient::note(const NativeAdrenoAbiNote *request)
+{
+    if(!request)return kIOReturnBadArgument;
+    if(!open_)return kIOReturnNotReady;
+    if(request->count>NativeAdrenoAbiNoteWords)return kIOReturnBadArgument;
+    static uint32_t g_note_logs=0;
+    if(__atomic_fetch_add(&g_note_logs,1,__ATOMIC_RELAXED)<16)
+        IOLog("K60-NM-NOTE: kind=%u count=%u w0=0x%x\n",
+              request->kind,request->count,request->count?request->words[0]:0u);
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoUserClient::getSurfaceGen(const NativeAdrenoAbiSurfaceGenQuery *request,
+    NativeAdrenoAbiSurfaceGenReply *reply)
+{
+    if(!request || !reply)return kIOReturnBadArgument;*reply={};
+    if(!open_)return kIOReturnNotReady;
+    Entry *entry=find(request->handle);
+    if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    reply->surface_gen=entry->surface_gen;
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoUserClient::attachTimer(const NativeAdrenoTimer *timer)
@@ -403,8 +479,18 @@ size_t NativeAdrenoUserClient::inputSize(uint32_t method)
     case NativeAdrenoMethodBoCpuMap:return sizeof(NativeAdrenoAbiBoCpuMap);
     case NativeAdrenoMethodBoCpuUnmap:return sizeof(NativeAdrenoAbiBoCpuUnmap);
     case NativeAdrenoMethodWaitFence:return sizeof(NativeAdrenoAbiWaitFence);
+    case NativeAdrenoMethodSetPriority:return sizeof(NativeAdrenoAbiPriority);
+    case NativeAdrenoMethodNote:return sizeof(NativeAdrenoAbiNote);
+    case NativeAdrenoMethodGetSurfaceGen:return sizeof(NativeAdrenoAbiSurfaceGenQuery);
     default:return SIZE_MAX;
     }
+}
+bool NativeAdrenoUserClient::validInputSize(uint32_t method,size_t bytes)
+{
+    if(method==NativeAdrenoMethodSubmit)
+        return bytes==sizeof(NativeAdrenoAbiSubmitLegacy) || bytes==sizeof(NativeAdrenoAbiSubmit);
+    const size_t need=inputSize(method);
+    return need!=SIZE_MAX && bytes==need;
 }
 size_t NativeAdrenoUserClient::outputSize(uint32_t method)
 {
@@ -425,6 +511,9 @@ size_t NativeAdrenoUserClient::outputSize(uint32_t method)
     case NativeAdrenoMethodBoCpuMap:return sizeof(NativeAdrenoAbiBoCpuMapReply);
     case NativeAdrenoMethodBoCpuUnmap:return 0;
     case NativeAdrenoMethodBoImport:return sizeof(NativeAdrenoAbiBoAllocReply);
+    case NativeAdrenoMethodSetPriority:return 0;
+    case NativeAdrenoMethodNote:return 0;
+    case NativeAdrenoMethodGetSurfaceGen:return sizeof(NativeAdrenoAbiSurfaceGenReply);
     default:return SIZE_MAX;
     }
 }
@@ -435,7 +524,7 @@ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
         uint32_t method;uint64_t began;IOReturn *result;const NativeAdrenoRingClock *clock;
         Tally(uint32_t m,IOReturn *r,const NativeAdrenoRingClock *c):method(m),began(c && c->now_us?c->now_us(c->cookie):0),result(r),clock(c) {}
         ~Tally() {
-            if(method>=20)return;
+            if(method>=24)return;
             const uint64_t now=clock && clock->now_us?clock->now_us(clock->cookie):0;
             native_adreno_method_stats[method][0]=native_adreno_method_stats[method][0]+1;
             if(*result)native_adreno_method_stats[method][1]=native_adreno_method_stats[method][1]+1;
@@ -451,8 +540,8 @@ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
     Tally tally(method,&tally_result,clock);
     const size_t expected_in=inputSize(method),expected_out=outputSize(method);
     if(expected_in==SIZE_MAX || expected_out==SIZE_MAX)return kIOReturnUnsupported;
-    if(input_size!=expected_in || output_size!=expected_out)return kIOReturnBadArgument;
-    if((expected_in && !input) || (expected_out && !output))return kIOReturnBadArgument;
+    if(!validInputSize(method,input_size) || output_size!=expected_out)return kIOReturnBadArgument;
+    if((input_size && !input) || (expected_out && !output))return kIOReturnBadArgument;
     IOReturn status=kIOReturnSuccess;
     switch(method) {
     case NativeAdrenoMethodQuery: {
@@ -495,10 +584,28 @@ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
         break;
     }
     case NativeAdrenoMethodSubmit: {
-        NativeAdrenoAbiSubmit request{};
-        memcpy(&request,input,sizeof(request));
         NativeAdrenoAbiSubmitReply reply{};
-        status=submit(&request,&reply,clock);
+        status=submitWire(input,input_size,&reply,clock);
+        if(!status)memcpy(output,&reply,sizeof(reply));
+        break;
+    }
+    case NativeAdrenoMethodSetPriority: {
+        NativeAdrenoAbiPriority request{};
+        memcpy(&request,input,sizeof(request));
+        status=setPriority(&request);
+        break;
+    }
+    case NativeAdrenoMethodNote: {
+        NativeAdrenoAbiNote request{};
+        memcpy(&request,input,sizeof(request));
+        status=note(&request);
+        break;
+    }
+    case NativeAdrenoMethodGetSurfaceGen: {
+        NativeAdrenoAbiSurfaceGenQuery request{};
+        memcpy(&request,input,sizeof(request));
+        NativeAdrenoAbiSurfaceGenReply reply{};
+        status=getSurfaceGen(&request,&reply);
         if(!status)memcpy(output,&reply,sizeof(reply));
         break;
     }

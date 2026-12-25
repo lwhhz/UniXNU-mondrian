@@ -3,7 +3,7 @@ new file mode 100755
 index 00000000..fae3004d
 --- /dev/null
 +++ b/bsd/dev/k60_adreno_grant.cpp
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +/*
 + * native_adreno_connect_granted() -- the kobject filter in osfmk/device/iokit_rpc.c
 + * (native_kobj_map_grant) calls this to decide whether a user client may map the
@@ -23,5 +23,6 @@ index 00000000..fae3004d
 +native_adreno_connect_granted(io_object_t obj)
 +{
 +	IOUserClient *client = OSDynamicCast(IOUserClient, (OSObject *)obj);
-+	return client && 0 == strcmp(client->getMetaClass()->getClassName(), "AGXDeviceUserClient");
++	const char *name = client ? client->getMetaClass()->getClassName() : nullptr;
++	return name && (0 == strcmp(name, "AGXDeviceUserClient") || 0 == strcmp(name, "PongAdrenoUserClient"));
 +}

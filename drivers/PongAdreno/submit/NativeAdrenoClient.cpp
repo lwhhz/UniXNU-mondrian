@@ -11,8 +11,8 @@ IOReturn NativeAdrenoClient::open(const NativeAdrenoTransport *transport)
     const IOReturn status=transport_.call(transport_.cookie,NativeAdrenoMethodQuery,
         nullptr,0,&reply,sizeof(reply));
     if(status) {transport_={};return status;}
-    if(reply.abi_version!=NativeAdrenoAbiVersion || reply.input_bits<32 ||
-        reply.input_bits>48 || reply.output_bits<32 || reply.output_bits>48 ||
+    if(reply.abi_version!=NativeAdrenoAbiVersionLegacy && reply.abi_version!=NativeAdrenoAbiVersion) {transport_={};return kIOReturnUnsupported;}
+    if(reply.input_bits<32 || reply.input_bits>48 || reply.output_bits<32 || reply.output_bits>48 ||
         !reply.max_bo_bytes || (reply.flags&~uint32_t(NativeAdrenoParamsHostImport))) {transport_={};return kIOReturnUnsupported;}
     params_=reply;open_=true;
     return kIOReturnSuccess;
@@ -70,8 +70,8 @@ IOReturn NativeAdrenoClient::submit(const NativeAdrenoAbiSubmitBuffer *buffers,s
 {
     if(!fence)return kIOReturnBadArgument;*fence=0;
     if(!open_)return kIOReturnNotReady;
-    if(!buffers || !count || count>NativeAdrenoAbiMaxBuffers)return kIOReturnBadArgument;
-    NativeAdrenoAbiSubmit request{};
+    if(!buffers || !count || count>NativeAdrenoAbiMaxBuffersLegacy)return kIOReturnBadArgument;
+    NativeAdrenoAbiSubmitLegacy request{};
     request.buffer_count=(uint32_t)count;
     request.queue=queue;
     request.wait_fence=wait_fence;

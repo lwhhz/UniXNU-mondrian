@@ -84,7 +84,15 @@ static bool faulted()
     if((fsr&SmmuContextFaultMask) || global || ((irq|captured)&fatal) || cp || captured) {
         gpu->poisoned=true;gpu->status.noteFault();
         note("CP/SMMU fault; retain BOs",1,(uint64_t(fsr)<<32)|global,(uint64_t(irq|captured)<<32)|cp);
-        if(fsr&SmmuContextFaultMask)
+        note("GPU hang RBBM/CP status",rd(GEN7_RBBM_STATUS),
+            (uint64_t(rd(GEN7_RBBM_STATUS3))<<32)|rd(GEN7_CP_INTERRUPT_STATUS),
+            (uint64_t(rd(GEN7_CP_PROTECT_STATUS))<<32)|rd(GEN7_CP_RB_RPTR));
+        note("GPU hang RB/IB1",rd(GEN7_CP_RB_WPTR),
+            (uint64_t(rd(GEN7_CP_IB1_BASE_HI))<<32)|rd(GEN7_CP_IB1_BASE),
+            (uint64_t(rd(GEN7_CP_IB1_REM_SIZE))<<32)|rd(GEN7_CP_IB2_REM_SIZE));
+        note("GPU hang IB2",0,
+            (uint64_t(rd(GEN7_CP_IB2_BASE_HI))<<32)|rd(GEN7_CP_IB2_BASE),0);
+        if(fsr)
             note("GPU fault FAR/syndrome",fsr,(uint64_t(sr(p->context_offset+0x64))<<32)|sr(p->context_offset+0x60),
                 (uint64_t(sr(p->context_offset+0x68))<<32)|sr(p->context_offset+0x6c));
     }
@@ -316,17 +324,21 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
         if(!sw(0xc00+slots[i]*4,0x20000) || !sw(0x800+slots[i]*4,(ex?0:0x80000000u)|gpu_sids[i]) ||
            !sw(0xc00+slots[i]*4,0x20000|(ex?1024:0)))return kIOReturnIOError;
     }
-    /* Sheng reserves the user BO pool before fragmentation. Pong has a
-     * smaller boot memory window: start at 256MiB, halve on allocation failure. */
-#if defined(K60_GPU_HW_ONLY)
+    /* Sheng reserves the user BO pool before fragmentation. gpu58 peaked at
+     * ~589 MiB (640 MiB had minor fragmentation spillover, 45k wc_resets).
+     * Start at 768 MiB for multi-client global Metal and step down gently. */
+#if defined(K60_GPU_HW_ONLY) && !defined(K60_GPU_CLIENT_STAGE)
     unsigned pool=0;
 #else
-    unsigned pool=256;
+    unsigned pool=768;
 #endif
     PE_parse_boot_argn("pong_gpu_pool_mib",&pool,sizeof(pool));
-    if(pool>256)pool=256;
-    for(unsigned mib=pool;mib>=16;mib>>=1)
+    if(pool>1024)pool=1024;
+    const unsigned pool_ladder[]={1024,768,640,512,384,256,128,64,32,16};
+    for(unsigned mib:pool_ladder) {
+        if(mib>pool)continue;
         if(!NativeAdrenoMemory::reservePool(gpu->output_bits,size_t(mib)<<20))break;
+    }
     if(NativeAdrenoMemory::poolBytes()) {
         const auto status=NativeAdrenoMemory::writeCombinePool();
         note("native BO pool",status,NativeAdrenoMemory::poolBytes());
@@ -341,7 +353,7 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
     for(unsigned i=0;i<gpu_stream_count;i++)streams[i]={slots[i],gpu_sids[i]};
     if(!status)status=gpu->context.attach(streams,gpu_stream_count);
     NativeAdrenoVmRegion lower={&gpu->tables,gpu->context.arenaHandle(),gpu->context.stateHandle()};
-    if(!status)status=gpu->vm.attach(&ops->smmu,gpu->context.configHandle(),gpu->context.streamsHandle(),&lower,nullptr,131072,262144);
+    if(!status)status=gpu->vm.attach(&ops->smmu,gpu->context.configHandle(),gpu->context.streamsHandle(),&lower,nullptr,262144,262144);
     /* Use Sheng's WC submission path. NativeAdrenoSubmit reasserts each
      * object's actual pmap cache attributes before GPU execution and falls
      * back to explicit maintenance if the coherence check finds a mismatch. */
@@ -361,6 +373,11 @@ IOReturn PongAdrenoCpPrepare(const PongCpOps *ops)
     note("GPU native4K/SQE prepared",status,slots[0],slots[1]);
     if(!status)note("LPAC native4K shared context",0,slots[2],slots[3]);
     gpu->prepared=!status;return status;
+}
+
+extern "C" uint32_t pong_adreno_cp_irq_count(void)
+{
+    return gpu ? __atomic_load_n(&gpu->irq_count, __ATOMIC_ACQUIRE) : 0;
 }
 
 IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
@@ -414,7 +431,14 @@ IOReturn PongAdrenoCpStart(PongGpuGmuDevice *gmu)
         {PongAdrenoChipId,PongAdrenoGmemBytes,0,0x1fffffffff000ULL,0x20000000,0xE0000000,
          PongAdrenoHighestBankBit,6,1,4,NativeAdrenoDeviceClientIova,0},gpu->output_bits,client_healthy};
     note("CP ready; authenticated nonsecure fence",0,fence,ticks);
-#if defined(K60_GPU_HW_ONLY)
+#if defined(K60_GPU_CLIENT_STAGE)
+    extern bool k60_gpu_validate_cp(PongCpBackend *);
+    if (!k60_gpu_validate_cp(&gpu->backend)) return kIOReturnIOError;
+    const bool published = PongAdrenoPublishClient(&gpu->backend);
+    note("PongAdreno730 UserClient published", published ? 0 : 1,
+         gpu->backend.info.chip_id, pong_adreno_cp_irq_count());
+    return published ? kIOReturnSuccess : kIOReturnNoResources;
+#elif defined(K60_GPU_HW_ONLY)
     extern bool k60_gpu_validate_cp(PongCpBackend *);
     return k60_gpu_validate_cp(&gpu->backend) ? kIOReturnSuccess : kIOReturnIOError;
 #else

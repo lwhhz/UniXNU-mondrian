@@ -183,7 +183,9 @@ PongPowerStatus PongAdrenoBuildPowerTables(const PongPowerInputs *in,PongPowerTa
             if (bcm(ddr[j],PongAdrenoDdrBandwidth[i],widths[j],j==2,commit,
                 &table.bandwidth[31+8*i+j])) return PongPowerCorrupt;
     }
-    table.default_gpu_index=2; /* DT initial-pwrlevel11 -> ascending wire index2 */
-    table.default_bus_index=PongAdrenoPowerLevels[11].bus;
+    /* Start at 815 MHz / max DDR bus (DT pwrlevel 2 -> wire index 11) since
+     * K60_GPU_HW_ONLY disables the runtime DCVS thread. */
+    table.default_gpu_index=11;
+    table.default_bus_index=PongAdrenoPowerLevels[2].bus;
     *out=table;return PongPowerSuccess;
 }

@@ -9,13 +9,14 @@
  * [3] total time in us. The user client credits these after each method returns, so a reader
  * inside NativeAdrenoSubmit sees the last COMPLETED submission, not its own (P-237: name the
  * window). Until 2026-11-19 nothing in the tree read them (P-241). */
-extern "C" {extern volatile uint32_t native_adreno_method_stats[20][4];}
+extern "C" {extern volatile uint32_t native_adreno_method_stats[24][4];}
+extern "C" {extern volatile uint32_t native_adreno_pool_stats[8];}
 
 /* CP_INDIRECT_BUFFER is opcode 0x3f with a 3-word payload: 64-bit GPU address
  * and IB_SIZE in dwords (bits 0..19), exactly as the pinned adreno_pm4.xml
  * domain states and Linux msm_gem_submit.c converts the userspace byte size. */
 enum : uint32_t {SubmitIndirectBuffer=0x3f,SubmitIbWords=3,SubmitMaxJobs=8,
-    SubmitMaxBuffers=16,SubmitMaxIbBytes=0xfffffu*4u,
+    SubmitMaxBuffers=128,SubmitMaxIbBytes=0xfffffu*4u,
     SubmitAuditBytes=256u*1024u};   /* IB bytes the write-combine audit compares per submission */
 extern "C" {volatile uint32_t native_adreno_coherence[8];}
 /* The submission (1-based count) at which the write-combine audit found a dirty IB line or failed; 0 = never. */
@@ -87,8 +88,8 @@ IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(!buffers || !count || count>SubmitMaxBuffers)return kIOReturnBadArgument;
     /* Every buffer is validated against the live VM before any reference. */
-    uint64_t handles[SubmitMaxBuffers];size_t handle_count=0;
-    uint32_t words[SubmitMaxBuffers*(1+SubmitIbWords)];size_t word_count=0;
+    uint64_t *handles=submit_handles_;size_t handle_count=0;
+    uint32_t *words=submit_words_;size_t word_count=0;
     for(size_t i=0;i<count;++i) {
         const NativeAdrenoSubmitBuffer &buffer=buffers[i];
         if(!buffer.handle || !buffer.bytes || (buffer.bytes&3) || buffer.bytes>SubmitMaxIbBytes)
@@ -131,17 +132,39 @@ IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size
      * IB sat in a CPU cache. While write-combined BOs are trusted, every line of this submission's IBs is compared as a CPU cache and
      * DRAM hold it (bounded). A dirty line means a client view still caches its BOs: maintain every BO from now on, this submission
      * included (the audit already wrote the IB lines back; the rest of the BOs may hold more). */
+    static uint64_t reassert_total_ns=0,reassert_max_ns=0;
+    static uint32_t reassert_calls=0,reassert_log_count=0;
     if(vm_->writeCombinedTrusted()) {
-        /* int-100: the dirty IB page was back at XNU's default (cacheable) attribute. Write-combine every such page again first; the
-         * pmap writes its lines back on the way, so the audit below should then find none. */
-        uint32_t reset=0;
-        IOReturn audited=vm_->reassertWriteCombined(&reset);
-        native_adreno_wc_audit[5]=native_adreno_wc_audit[5]+reset;
-        uint32_t lines=0,dirty=0,stale=0;size_t budget=SubmitAuditBytes;
-        /* The re-assertion above is the correction and runs every time; the audit only detects, and found no dirty line in int-141's
-         * 133798, so after the first 16 submissions it compares every eighth one's IBs (it cost about 2 ms each). */
         ++audit_tick_;
-        const bool audit_now=audit_tick_<=16 || (audit_tick_&7)==1;
+        const bool audit_now=audit_tick_<=16 || (audit_tick_&63)==1;
+        static uint64_t last_reassert_maps=0;
+        const uint64_t maps_now=vm_->mapCount();
+        uint32_t reset=0;
+        IOReturn audited=kIOReturnSuccess;
+        /* Only reassert WC attributes when new BOs were mapped (or every 64th submit
+         * as a safety net). Walking scattered pages on every map can stall for tens
+         * of ms when the BO pool overflows (gpu56: 720k wc_resets). */
+        if(audit_now || maps_now!=last_reassert_maps) {
+            const uint64_t rbegan=mach_absolute_time();
+            audited=vm_->reassertWriteCombined(&reset);
+            const uint64_t rticks=mach_absolute_time()-rbegan;
+            uint64_t rns=0;
+            absolutetime_to_nanoseconds(rticks,&rns);
+            reassert_total_ns+=rns;
+            if(rns>reassert_max_ns)reassert_max_ns=rns;
+            ++reassert_calls;
+            if(!audited)last_reassert_maps=maps_now;
+            native_adreno_wc_audit[5]=native_adreno_wc_audit[5]+reset;
+            if((rns>=20000000ull || reset>=4096u) && reassert_log_count<16u) {
+                ++reassert_log_count;
+                IOLog("PONG WC: reassert n=%u reset=%u us=%llu maps=%llu pool=%u/%u/%u/s%u\n",
+                    (unsigned)audit_tick_,(unsigned)reset,(unsigned long long)(rns/1000),
+                    (unsigned long long)maps_now,
+                    (unsigned)native_adreno_pool_stats[0],(unsigned)native_adreno_pool_stats[3],
+                    (unsigned)native_adreno_pool_stats[4],(unsigned)native_adreno_pool_stats[5]);
+            }
+        }
+        uint32_t lines=0,dirty=0,stale=0;size_t budget=SubmitAuditBytes;
         if(!audit_now)budget=0;
         for(size_t i=0;i<count && budget && !audited;++i) {   /* a failed re-assertion skips the audit and ends the trust */
             const size_t bytes=buffers[i].bytes<budget?(size_t)buffers[i].bytes:budget;
@@ -167,49 +190,36 @@ IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size
             native_adreno_wc_distrusted=native_adreno_coherence[0]+1;
         }
     }
-    (void)vm_->sampleWord(buffers[0].iova,&cached,&before);
+    static uint32_t sub_seq;
+    const bool sample_now=(++sub_seq<=16 || !(sub_seq&31));
+    if(sample_now)(void)vm_->sampleWord(buffers[0].iova,&cached,&before);
     const uint64_t publish_began=mach_absolute_time();
     IOReturn status=vm_->publishMapped();
     const uint64_t publish_ticks=mach_absolute_time()-publish_began;
     if(!status) {
-        /* Probe (2026-11-18): publishMapped() maintains every mapped BO, so the cost should follow the mapped set and not the
-         * submission. This records the submission's own referenced bytes next to the time the pass took, so a flight shows whether
-         * the two are proportional and whether the pass is the 10.2-11.5 ms that no copy shape moved. */
-        static uint32_t probed;
-        /* Sample the first four submissions as well as every 32nd: a quiet flight makes
-         * about fifteen submissions in total, so a bare `!(++probed&31)` printed nothing and
-         * the judge read "no probe" (P-233, third occurrence - now gated by
-         * scripts/check-probe-cadence.py). */
-        if(++probed<=4 || !(probed&31)) {
+        if(sample_now) {
             uint64_t referenced=0,nanoseconds=0;
             for(size_t i=0;i<count;++i)referenced+=buffers[i].bytes;
             absolutetime_to_nanoseconds(publish_ticks,&nanoseconds);
-            /* The userspace side of a submission is inside [MTLCommandBuffer commit], and the
-             * coherence work that used to dominate it is now skipped, yet that call still takes
-             * about 3.0 ms of a 12.6 ms present(). This prints the KMD's own view of the same
-             * submit (native_adreno_method_stats[5] = NativeAdrenoMethodSubmit, cumulative total
-             * microseconds in slot 3) so one flight separates "the kernel is slow" from "the
-             * translator is slow": if sub_us is close to the userspace number the time is spent
-             * here, if it is microseconds the time is upstream of us. The counters existed with
-             * no reader since 2026-11-18 (P-241's family). */
-            /* Window: this runs INSIDE NativeAdrenoSubmit, so the counter for the current
-             * method has not been credited yet. The number printed is therefore the last
-             * COMPLETED submit, which is the previous frame's - labelled prevsub for that
-             * reason (P-237: always name the window). With one submit per frame it describes
-             * the same work within a frame interval. */
-            IOLog("PONG SUB: sample n=%u buffers=%u referenced=%llu publish=%llu us prevsub_count=%u prevsub_total=%u us\n",
-                (unsigned)probed,(unsigned)count,referenced,nanoseconds/1000,
+            IOLog("PONG SUB: sample n=%u buffers=%u referenced=%llu publish=%llu us wc_resets=%u prevsub_count=%u prevsub_total=%u us reassert_ms=%llu reassert_max_us=%llu reassert_n=%u pool=%u/%u/%u/s%u\n",
+                (unsigned)sub_seq,(unsigned)count,referenced,nanoseconds/1000,
+                (unsigned)native_adreno_wc_audit[5],
                 (unsigned)native_adreno_method_stats[NativeAdrenoMethodSubmit][0],
-                (unsigned)native_adreno_method_stats[NativeAdrenoMethodSubmit][3]);
-        }
-        (void)vm_->sampleWord(buffers[0].iova,&ignored,&after);
-        native_adreno_coherence[0]=native_adreno_coherence[0]+1;
-        native_adreno_coherence[1]=cached;native_adreno_coherence[2]=before;native_adreno_coherence[3]=after;
-        if(cached!=before || before!=after) {
-            if(!native_adreno_coherence[4]) {
-                native_adreno_coherence[5]=cached;native_adreno_coherence[6]=before;native_adreno_coherence[7]=after;
+                (unsigned)native_adreno_method_stats[NativeAdrenoMethodSubmit][3],
+                (unsigned long long)(reassert_total_ns/1000000ull),
+                (unsigned long long)(reassert_max_ns/1000ull),
+                (unsigned)reassert_calls,
+                (unsigned)native_adreno_pool_stats[0],(unsigned)native_adreno_pool_stats[3],
+                (unsigned)native_adreno_pool_stats[4],(unsigned)native_adreno_pool_stats[5]);
+            (void)vm_->sampleWord(buffers[0].iova,&ignored,&after);
+            native_adreno_coherence[0]=native_adreno_coherence[0]+1;
+            native_adreno_coherence[1]=cached;native_adreno_coherence[2]=before;native_adreno_coherence[3]=after;
+            if(cached!=before || before!=after) {
+                if(!native_adreno_coherence[4]) {
+                    native_adreno_coherence[5]=cached;native_adreno_coherence[6]=before;native_adreno_coherence[7]=after;
+                }
+                native_adreno_coherence[4]=native_adreno_coherence[4]+1;
             }
-            native_adreno_coherence[4]=native_adreno_coherence[4]+1;
         }
         status=vm_->invalidateTlb();
     }

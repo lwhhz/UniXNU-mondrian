@@ -27,7 +27,7 @@ OSDefineMetaClassAndStructors(AGXAccelerator,IOAcceleratorES)
 IOReturn AGXAccelerator::newUserClient(task_t owningTask,void *securityID,UInt32 type,OSDictionary *properties,
     IOUserClient **handler)
 {
-    unsigned limit=40;   /* pong_gpu_metal_opens: lifetime opens granted to the plugin (0 = unlimited) */
+    unsigned limit=0;   /* pong_gpu_metal_opens: lifetime opens granted to the plugin (0 = unlimited; concurrent bounded by slots[8]) */
     PE_parse_boot_argn("pong_metal_opens",&limit,sizeof(limit));
     return native_adreno_new_user_client(this,owningTask,securityID,type,properties,handler,limit);
 }

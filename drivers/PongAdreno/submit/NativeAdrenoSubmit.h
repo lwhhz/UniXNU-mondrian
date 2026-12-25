@@ -33,10 +33,12 @@ class NativeAdrenoSubmit final {
     struct Job {
         uint32_t fence=0;
         size_t count=0;
-        uint64_t handles[16]{};
+        uint64_t handles[128]{};
         uint32_t queue=0;
         bool active=false;
     } jobs_[8];
+    uint64_t submit_handles_[128]{};
+    uint32_t submit_words_[128*4]{};
     NativeAdrenoVm *vm_=nullptr;
     NativeAdrenoRing *ring_=nullptr;
     NativeAdrenoSubmitStats stats_{};

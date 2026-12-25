@@ -11,8 +11,16 @@
  * disagrees with the storage. Unknown versions, methods and flags are refused
  * rather than ignored. */
 enum {
-    NativeAdrenoAbiVersion = 1,
-    NativeAdrenoAbiMaxBuffers = 16,
+    NativeAdrenoAbiVersion = 2,
+    NativeAdrenoAbiVersionLegacy = 1,
+    NativeAdrenoAbiMaxBuffersLegacy = 16,
+    NativeAdrenoAbiMaxBuffers = 128,
+    NativeAdrenoAbiMaxManifestAccesses = 40,
+    NativeAdrenoAbiMaxManifestLegacyAccesses = 60,
+    NativeAdrenoAbiMaxManifestFlexBuffers = 32,
+    NativeAdrenoAbiMaxManifestFlexAccesses = 160,
+    NativeAdrenoAbiMaxManifestFlexEntries = 168,
+    NativeAdrenoAbiMaxManifestFlexWireBytes = 4080,
     NativeAdrenoAbiMaxBoBytesShift = 28, /* 256MiB per object */
     NativeAdrenoMethodQuery = 1,
     NativeAdrenoMethodBoAlloc = 2,
@@ -30,7 +38,13 @@ enum {
     NativeAdrenoMethodBoCpuUnmap = 14,
     NativeAdrenoMethodGetDeviceInfo = 15,
     NativeAdrenoMethodBoImport = 16,
+    NativeAdrenoMethodSetPriority = 17,
+    NativeAdrenoMethodNote = 18,
+    NativeAdrenoMethodSubmitManifest = 19,
+    NativeAdrenoMethodGetSurfaceGen = 20,
+    NativeAdrenoMethodSubmitManifestFlex = 21,
     NativeAdrenoAbiMetadataBytes = 64,
+    NativeAdrenoAbiNoteWords = 30,
     NativeAdrenoAbiMaxQueues = 8
 };
 struct NativeAdrenoAbiParams {
@@ -41,7 +55,15 @@ struct NativeAdrenoAbiParams {
     uint64_t max_bo_bytes;
 };
 enum {
-    NativeAdrenoParamsHostImport = 1  /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
+    NativeAdrenoParamsHostImport = 1,           /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
+    NativeAdrenoParamsOwnedCoherent = 2,        /* Owned BOs use WB inner-shareable CPU/GPU coherent mappings */
+    NativeAdrenoParamsMemoryPressure = 4,
+    NativeAdrenoParamsSubmitManifest = 8,       /* Method 19 accepted */
+    NativeAdrenoParamsSubmitManifestSeed = 16,  /* Method 19 supports IOSurface seed tags */
+    NativeAdrenoParamsStatusPage = 32,          /* RO shared status page supported */
+    NativeAdrenoParamsSubmitManifestFlex = 64,  /* Method 21 accepted */
+    NativeAdrenoParamsImportRwCoherent = 128,   /* RW host imports may be WB inner-shareable */
+    NativeAdrenoParamsImportUncachedProbe = 256 /* BO_MAP reserved=1 probes ownerUncached */
 };
 struct NativeAdrenoAbiBoAlloc {
     uint64_t bytes;               /* 4KiB multiple, <= max_bo_bytes */
@@ -77,13 +99,59 @@ struct NativeAdrenoAbiSubmitBuffer {
     uint64_t iova;
     uint64_t bytes;               /* 4-byte multiple, dword count = bytes/4 */
 };
+struct NativeAdrenoAbiSubmitLegacy {
+    uint32_t buffer_count;        /* 1..NativeAdrenoAbiMaxBuffersLegacy (16) */
+    uint32_t reserved;            /* zero */
+    uint64_t queue;               /* open queue; 0 is created by open() */
+    uint64_t wait_fence;          /* zero or an earlier fence of this client */
+    uint64_t wait_timeout_ns;     /* used only when wait_fence is nonzero */
+    NativeAdrenoAbiSubmitBuffer buffers[NativeAdrenoAbiMaxBuffersLegacy];
+};
 struct NativeAdrenoAbiSubmit {
-    uint32_t buffer_count;        /* 1..NativeAdrenoAbiMaxBuffers */
+    uint32_t buffer_count;        /* 1..NativeAdrenoAbiMaxBuffers (128) */
     uint32_t reserved;            /* zero */
     uint64_t queue;               /* open queue; 0 is created by open() */
     uint64_t wait_fence;          /* zero or an earlier fence of this client */
     uint64_t wait_timeout_ns;     /* used only when wait_fence is nonzero */
     NativeAdrenoAbiSubmitBuffer buffers[NativeAdrenoAbiMaxBuffers];
+};
+struct NativeAdrenoAbiPriority {
+    uint32_t foreground;
+    uint32_t background;
+};
+struct NativeAdrenoAbiNote {
+    uint32_t kind;
+    uint32_t count;
+    uint32_t words[NativeAdrenoAbiNoteWords];
+};
+struct NativeAdrenoAbiSurfaceGenQuery {
+    uint64_t handle;
+};
+struct NativeAdrenoAbiSurfaceGenReply {
+    uint64_t surface_gen;
+};
+struct NativeAdrenoAbiSubmitAccess {
+    uint64_t handle;
+    uint32_t offset_pages;
+    uint32_t pages_and_flags;
+    uint64_t cpu_tag;
+};
+struct NativeAdrenoAbiSubmitManifest {
+    NativeAdrenoAbiSubmit base;
+    uint32_t manifest_flags;
+    uint32_t access_count;
+    uint64_t manifest_seq;
+    NativeAdrenoAbiSubmitAccess accesses[NativeAdrenoAbiMaxManifestAccesses];
+};
+struct NativeAdrenoAbiSubmitManifestFlexHdr {
+    uint32_t buffer_count;
+    uint32_t access_count;
+    uint32_t manifest_flags;
+    uint32_t reserved;
+    uint64_t queue;
+    uint64_t wait_fence;
+    uint64_t wait_timeout_ns;
+    uint64_t manifest_seq;
 };
 struct NativeAdrenoAbiMetadata {
     uint64_t handle;              /* object identity */
@@ -151,7 +219,15 @@ static_assert(sizeof(NativeAdrenoAbiBoAlloc) == 16, "ABI alloc layout");
 static_assert(sizeof(NativeAdrenoAbiBoMap) == 32, "ABI map layout");
 static_assert(sizeof(NativeAdrenoAbiBoImport) == 16, "ABI import layout");
 static_assert(sizeof(NativeAdrenoAbiSubmitBuffer) == 24, "ABI buffer layout");
-static_assert(sizeof(NativeAdrenoAbiSubmit) == 416, "ABI submit layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitLegacy) == 416, "ABI legacy submit layout");
+static_assert(sizeof(NativeAdrenoAbiSubmit) == 3104, "ABI submit layout");
+static_assert(sizeof(NativeAdrenoAbiPriority) == 8, "ABI priority layout");
+static_assert(sizeof(NativeAdrenoAbiNote) == 128, "ABI note layout");
+static_assert(sizeof(NativeAdrenoAbiSurfaceGenQuery) == 8, "ABI surface gen query layout");
+static_assert(sizeof(NativeAdrenoAbiSurfaceGenReply) == 8, "ABI surface gen reply layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitAccess) == 24, "ABI submit access layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitManifest) == 4080, "ABI submit manifest layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitManifestFlexHdr) == 48, "ABI submit manifest flex hdr layout");
 static_assert(sizeof(NativeAdrenoAbiBoCpuMap) == 8, "ABI cpu map layout");
 static_assert(sizeof(NativeAdrenoAbiBoCpuMapReply) == 16, "ABI cpu map reply layout");
 static_assert(sizeof(NativeAdrenoAbiBoCpuUnmap) == 16, "ABI cpu unmap layout");
