@@ -1,6 +1,16 @@
 # Branch registry for the K60 trees.
 
 [[branch]]
+name = "feat/audio-ios27-wip"
+line = "audio"
+ahead = 1
+last_commit = "2026-12-27"
+state = "active"
+flight = "build-only"
+purpose = "iOS 27 audio bring-up WIP (nm-v56-audio-hdm): shared Glink audio channel, ShengAudio.driver HAL plug-in, 0626 staging patch, and VirtualAudio AllowOnlyNull/srzl HDM probe."
+merge_plan = "Keep isolated off main until speaker output and volume routing pass on hardware (currently investigating VirtualAudio 'srzl' / AllowOnlyNull gate)."
+
+[[branch]]
 name = "backup/wifi-ios27-20261120"
 line = "wifi"
 ahead = 120

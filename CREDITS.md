@@ -10,7 +10,8 @@
 
 | 贡献者 | 身份 | 贡献内容 |
 |---|---|---|
-| **Emilelu** | 仓库所有者 | 主线开发、移植框架、构建与刷机流程 |
+| **Emilelu** | `github.com/Emilelu` | 原仓库所有者、主线开发、移植框架、构建与刷机流程 |
+| **xNekom** | `github.com/xNekom` | `UniXNU-sm8475-common` `feat/xnu-12377` 分支（`feeds.toml` 固定 `20a30fd`） |
 | **yibiya**（sduuub） | `github.com/yibiya` | 见下方「yibiya 的贡献」专节 |
 | **mzyxsl** | — | 早期 mondrian 设备记录与 DT 数据 |
 | **XTOM0706** | `github.com/XTOM0706` | `ios-sweet-k60` 独立移植线的作者（见下方来源表） |
@@ -139,8 +140,9 @@ e6c4c60  ci: touch the OS window workflow so forks register it
 | `UniXNU/QcomBaseband` | 基带参考 |
 | `UniXNU/QcaBluetooth` | 蓝牙参考 |
 | `UniXNU/QcomDwc3` | USB DWC3 参考 |
-| `UniXNU/Ath12kWifi` | WiFi 参考 |
-| `UniXNU/Ath12kWifi` | 音频 codec 参考 |
+| `UniXNU/Ath12kWifi` | WiFi 参考（iOS 27 `28de7b9`） |
+| `UniXNU/NativeMetal` | 纯原生 Metal GPU 后端参考（`24d15979`，`AIR → NIR → IR3 → PM4`） |
+| `UniXNU-sheng`（音频） | `ShengAudioPlugIn.c` / `ShengGpr.c` / `GeniI2c.c` 音频 HAL、GPR 与 I2C 参考 |
 
 ### 3.5 文档站
 

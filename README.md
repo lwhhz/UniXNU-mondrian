@@ -6,9 +6,12 @@ Redmi K60（代号 **mondrian**，高通 **SM8475**）的 UniXNU 设备支持仓
 
 [English](README_EN.md)
 
-> 最后更新：2026-12-15。状态明细见 [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md)，总方案见 [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md)，工作流见 [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md)。
+> 最后更新：2026-12-27。状态明细见 [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md)，总方案见 [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md)，工作流见 [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md)。
 
-- `main` 是 iOS 27 线唯一基线。2026-12-15 已到**稳定锁屏**：Stage 0 之后 APFS / launchd / SpringBoard 起来，GopFramebuffer + NativeLegacyDisplay 持续出帧；`arkp3` 上机到 630 秒时 `xfer=1700`、BLS watchdog 0、mobileactivationd 异常 0、SpringBoard / backboardd 各启动 1 次，用户目视确认不再循环重启。详见 [`STATUS.md`](docs/engineering/STATUS.md) 的 2026-12-15 当前结论。
+- `main` 是 iOS 27 线唯一基线，当前已真机验证至 **`nm-v29-wifi27`**（iOS 27.0.1 / 24A446）：稳定锁屏与桌面、`NativeAdrenoMetalV2` 纯原生 GPU（`AIR → NIR → IR3 → PM4`）+ DPU 直扫、Goodix GT9916R 单指触控、PMIC 物理按键（电源键锁屏/亮屏）、ADSP PAS1 Route A 物理电池电量与充电遥测（`IOPMPowerSource`）、QCA6490 蓝牙（双向发现 / SSP 配对 / Link Key 跨重启持久化）以及 QCA6490 Wi-Fi（`wifid` 实时扫网与联网）。详情见 [`STATUS.md`](docs/engineering/STATUS.md) 的 2026-12-25 当前结论。
+- 音频（iOS 27）：未完成的调试改动已拆至独立分支 **`feat/audio-ios27-wip`**，保持 `main` 停留在已验证的 `nm-v29-wifi27` 基线。离线分析已定位 `VirtualAudio.plugin` 的 `AllowOnlyNull` / `'srzl'` 闸门与原生 `Device_Thunderbolt_Aspen` 路径，供后续开发者继续适配。
+- 公开仓说明：已从当前 `HEAD` 移除生成的 `seed/k60-data-seed.dbr`（可通过 `scripts/k60-make-data-seed.py` 本地重新生成）与 `scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf`（可通过 `scripts/build-k60-fileset-reference.py` 本地重新生成），**不包含任何 Apple IPSW / DMG / 私有密钥**。
+- 感谢 **Emilelu**、**yibiya (sduuub)**、**xNekom**、**Chengdong-Yu**、**XTOM0706**、**Seanding1998**、**Ken-u**、**mzyxsl** 及 **UniXNU** 官方与社区开发者，完整来源与致谢见 [`CREDITS.md`](CREDITS.md) 和 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 - 背光：AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布；用户目视确认了真正的面板睡眠/唤醒（`0x28→0x10` / `0x11→0x29`）。正常亮度调节仍无效（301 次 `0x51` 全部 `rc=0` 但屏幕不变暗），已暂停；实验提交已回退到 `b886960a`。下一步按项目顺序是触摸（Goodix GT9916R）。
 - `unixnu` 分区已写入 27 三窗口镜像（34,359,738,368 B；OS / SystemOS / Data 四段 `cmp -n` 全部 MATCH）。
 - iOS 16.6.1 的旧配置仍在 `configs/mondrian_defconfig` 等位置保留作参考，但已不是主线。27 线的 blocker 记录见 [`docs/engineering/IOS27-FLIGHT-BLOCKERS.toml`](docs/engineering/IOS27-FLIGHT-BLOCKERS.toml)。
@@ -123,7 +126,7 @@ bash scripts/build-ios27-linux.sh
 | 设备 | [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian)（本仓库） | `board.toml`、`dts/mondrian.dts`、`patches/` |
 | 固件 | [Emilelu/uefi-mondrian](https://github.com/Emilelu/uefi-mondrian) | EDK2 / Mu-Silicium 构建树 |
 
-> 四仓均已 GitHub archive；需要推送前先 unarchive。
+> 本仓库基于社区开源工作整理发布；原 `Emilelu/*` 参考仓的状态与本仓远程地址以 `git remote -v` 为准。
 
 ## 分支
 

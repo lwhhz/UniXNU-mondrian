@@ -6,9 +6,12 @@ UniXNU device support repository for the Redmi K60 (codename **mondrian**, Qualc
 
 [中文版](README.md)
 
-> Last updated: 2026-12-15. Detailed status: [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md); overall plan: [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md); workflow: [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md).
+> Last updated: 2026-12-27. Detailed status: [`docs/engineering/STATUS.md`](docs/engineering/STATUS.md); overall plan: [`docs/engineering/PORTING-PLAN.md`](docs/engineering/PORTING-PLAN.md); workflow: [`docs/engineering/WORKFLOW.md`](docs/engineering/WORKFLOW.md).
 
-- `main` is the only iOS 27 baseline. On 2026-12-15 it reached a **stable lock screen**: after Stage 0 the APFS volumes, launchd and SpringBoard come up, and GopFramebuffer + NativeLegacyDisplay keeps producing frames. At 630 s in the `arkp3` flight: `xfer=1700`, BLS watchdog 0, mobileactivationd exceptions 0, SpringBoard / backboardd spawned once each; the user confirmed the lock screen no longer loops. See the 2026-12-15 current conclusion in [`STATUS.md`](docs/engineering/STATUS.md).
+- `main` is the only iOS 27 baseline, currently hardware-verified up to **`nm-v29-wifi27`** (iOS 27.0.1 / 24A446): stable lock screen and home screen, pure-native `NativeAdrenoMetalV2` GPU (`AIR → NIR → IR3 → PM4`) with DPU direct scanout, Goodix GT9916R single-finger touch, PMIC physical buttons (power lock/wake), physical battery & charging telemetry via ADSP PAS1 Route A (`IOPMPowerSource`), QCA6490 Bluetooth (discovery / SSP pairing / persistent Classic link keys), and QCA6490 Wi-Fi (live `wifid` scan and connectivity). See the 2026-12-25 conclusion in [`STATUS.md`](docs/engineering/STATUS.md).
+- Audio (iOS 27): in-progress debug work is isolated on the **`feat/audio-ios27-wip`** branch so `main` stays on the verified `nm-v29-wifi27` baseline. Offline analysis located `VirtualAudio.plugin`'s `AllowOnlyNull` / `'srzl'` gate and native `Device_Thunderbolt_Aspen` path for follow-up contributors.
+- Public repo note: generated `seed/k60-data-seed.dbr` (regenerate with `scripts/k60-make-data-seed.py`) and `scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf` (regenerate with `scripts/build-k60-fileset-reference.py`) are removed from `HEAD` and ignored. **No Apple IPSW, DMG, or private keys are included.**
+- Thanks to **Emilelu**, **yibiya (sduuub)**, **xNekom**, **Chengdong-Yu**, **XTOM0706**, **Seanding1998**, **Ken-u**, **mzyxsl**, and the **UniXNU** community; see [`CREDITS.md`](CREDITS.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full provenance and acknowledgements.
 - Backlight: the minimal AppleARMBacklight service and the iPadOS 27 calibration properties are published; the user visually confirmed true panel sleep/wake (`0x28→0x10` / `0x11→0x29`). Normal brightness control still does not work (301 `0x51` writes all `rc=0`, but the panel stays unchanged); it is paused and the experimental commit was reverted to `b886960a`. The next item in the project order is touch (Goodix GT9916R).
 - The `unixnu` partition already holds the 27 three-window image (34,359,738,368 B; OS / SystemOS / Data all four `cmp -n` checks MATCH).
 - The old iOS 16.6.1 configs remain in `configs/mondrian_defconfig` etc. for reference, but are no longer the main line. The 27-line blocker record is [`docs/engineering/IOS27-FLIGHT-BLOCKERS.toml`](docs/engineering/IOS27-FLIGHT-BLOCKERS.toml).
@@ -123,7 +126,7 @@ The archived 16.6.1 line still uses `scripts/build-strict.sh <tag> --fd <verifie
 | Device | [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian) (this repository) | `board.toml`, `dts/mondrian.dts`, `patches/` |
 | Firmware | [Emilelu/uefi-mondrian](https://github.com/Emilelu/uefi-mondrian) | EDK2 / Mu-Silicium build tree |
 
-> All four repositories are archived on GitHub; unarchive before pushing.
+> This repository is published for community continuation; check `git remote -v` for active remotes alongside the original `Emilelu/*` reference repositories.
 
 ## Branches
 
