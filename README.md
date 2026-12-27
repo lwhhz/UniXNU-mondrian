@@ -119,14 +119,42 @@ bash scripts/build-ios27-linux.sh
 
 ## 四层仓库
 
-| 层 | 仓库 | 内容 |
-|---|---|---|
-| 框架 | [Emilelu/UniXNU](https://github.com/Emilelu/UniXNU)（上游 [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)） | `unixnu` 命令、共享脚本、组件目录 |
-| SoC | [Emilelu/UniXNU-sm8475-common](https://github.com/Emilelu/UniXNU-sm8475-common) | `soc.toml`、`configs/sm8475.config`、`dts/sm8475.dtsi` |
-| 设备 | [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian)（本仓库） | `board.toml`、`dts/mondrian.dts`、`patches/` |
-| 固件 | [Emilelu/uefi-mondrian](https://github.com/Emilelu/uefi-mondrian) | EDK2 / Mu-Silicium 构建树 |
+### 1. 四个仓库如何配合
 
-> 本仓库基于社区开源工作整理发布；原 `Emilelu/*` 参考仓的状态与本仓远程地址以 `git remote -v` 为准。
+| 层 | 仓库 | 角色 | 是否必选 | 与本仓的关系 |
+|---|---|---|---|---|
+| 设备 | [lwhhz/UniXNU-mondrian](https://github.com/lwhhz/UniXNU-mondrian)（本仓） | `board.toml`、`dts/mondrian.dts`、补丁、驱动、构建入口 | **必选** | **`main`** = 已验证的 `nm-v29-wifi27` 基线；**`feat/audio-ios27-wip`** = 进行中的音频调试分支 |
+| 框架 | [lwhhz/UniXNU](https://github.com/lwhhz/UniXNU)（上游 [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)） | `unixnu` CLI、iOS 27 profile、`payload.py`（1023 B 命令行）、组件目录 | **必选** | 通过 `UNIXNU=/path/to/UniXNU` 传给 `scripts/build-ios27-linux.sh` |
+| 固件 | [lwhhz/uefi-mondrian](https://github.com/lwhhz/uefi-mondrian) | EDK2 / Mu-Silicium + `DarwinBoot`（256 MB 内核读取、`VROOTB01`） | **打包 `boot.img` 必选** | 通过 `UNIXNU_UEFI=/path/to/uefi-mondrian` 传给 `scripts/build-ios27-linux.sh`，产出 `SILICIUM_UEFI.fd` |
+| SoC | [xNekom/UniXNU-sm8475-common](https://github.com/xNekom/UniXNU-sm8475-common)（归档镜像 [lwhhz/UniXNU-sm8475-common](https://github.com/lwhhz/UniXNU-sm8475-common)） | `soc.toml`、`configs/sm8475.config`、`dts/sm8475.dtsi`、`patches/xnu-12377/` | **自动拉取** | 构建时由 [`feeds.toml`](feeds.toml) 自动拉取 `xNekom` 的 `20a30fd`（带 `xnu-12377` 补丁）；`lwhhz/UniXNU-sm8475-common` 仅作上游基础层参考/备用，无需手动 clone |
+
+> 本仓库基于社区开源工作整理发布；原 `Emilelu/*` 参考仓保留为 `emilelu` 远端与 fork 上游，完整来源见 [`CREDITS.md`](CREDITS.md)。
+
+### 2. 新接手快速开始
+
+```bash
+# 1. 拉取必选三仓（SoC 仓由 feeds.toml 自动拉取）
+git clone https://github.com/lwhhz/UniXNU-mondrian.git
+git clone --recurse-submodules https://github.com/lwhhz/UniXNU.git
+git clone --recurse-submodules https://github.com/lwhhz/uefi-mondrian.git
+
+# 2. 若要继续调试音频，再切到 WIP 分支
+# git -C UniXNU-mondrian checkout feat/audio-ios27-wip
+
+# 3. 准备仅限本地的输入（仓库不包含 Apple/厂商私有文件）：
+#    - iPhone17,2_27.0.1_24A446_Restore.ipsw  (UNIXNU_IPSW=)
+#    - seed/k60-data-seed.dbr                 (scripts/k60-make-data-seed.py 生成)
+#    - scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf (scripts/build-k60-fileset-reference.py 生成)
+#    - 从自己 K60 提取的 ADSP / Wi-Fi 固件，以及编译好的 NativeAdrenoMetal.bundle 与 trustcache
+
+# 4. 在 Linux / WSL 中构建
+UNIXNU=$PWD/UniXNU \
+UNIXNU_UEFI=$PWD/uefi-mondrian \
+UNIXNU_OUT=$PWD/ios27-out \
+bash UniXNU-mondrian/scripts/build-ios27-linux.sh
+```
+
+> 仅使用 `fastboot boot <boot.img>` 做临时 RAM 引导，**永不** `fastboot flash`。构建时需确保树干净且先通过 `scripts/check-aoci-index.py`。
 
 ## 分支
 

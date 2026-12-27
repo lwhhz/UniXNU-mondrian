@@ -119,14 +119,42 @@ The archived 16.6.1 line still uses `scripts/build-strict.sh <tag> --fd <verifie
 
 ## Four-layer repository model
 
-| Layer | Repository | Contents |
-|---|---|---|
-| Framework | [Emilelu/UniXNU](https://github.com/Emilelu/UniXNU) (upstream [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)) | `unixnu` command, shared scripts, component catalogue |
-| SoC | [Emilelu/UniXNU-sm8475-common](https://github.com/Emilelu/UniXNU-sm8475-common) | `soc.toml`, `configs/sm8475.config`, `dts/sm8475.dtsi` |
-| Device | [Emilelu/UniXNU-mondrian](https://github.com/Emilelu/UniXNU-mondrian) (this repository) | `board.toml`, `dts/mondrian.dts`, `patches/` |
-| Firmware | [Emilelu/uefi-mondrian](https://github.com/Emilelu/uefi-mondrian) | EDK2 / Mu-Silicium build tree |
+### 1. How the four repositories work together
 
-> This repository is published for community continuation; check `git remote -v` for active remotes alongside the original `Emilelu/*` reference repositories.
+| Layer | Repository | Role | Required? | How it connects |
+|---|---|---|---|---|
+| Device | [lwhhz/UniXNU-mondrian](https://github.com/lwhhz/UniXNU-mondrian) (this repo) | `board.toml`, `dts/mondrian.dts`, patches, drivers, build entry | **Required** | **`main`** = verified `nm-v29-wifi27` baseline; **`feat/audio-ios27-wip`** = active audio WIP |
+| Framework | [lwhhz/UniXNU](https://github.com/lwhhz/UniXNU) (upstream [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)) | `unixnu` CLI, iOS 27 profile, `payload.py` (1023 B cmdline), catalog | **Required** | Passed via `UNIXNU=/path/to/UniXNU` to `scripts/build-ios27-linux.sh` |
+| Firmware | [lwhhz/uefi-mondrian](https://github.com/lwhhz/uefi-mondrian) | EDK2 / Mu-Silicium + `DarwinBoot` (256 MB kernel read, `VROOTB01`) | **Required for `boot.img`** | Passed via `UNIXNU_UEFI=/path/to/uefi-mondrian` to `scripts/build-ios27-linux.sh`, produces `SILICIUM_UEFI.fd` |
+| SoC | [xNekom/UniXNU-sm8475-common](https://github.com/xNekom/UniXNU-sm8475-common) (mirror [lwhhz/UniXNU-sm8475-common](https://github.com/lwhhz/UniXNU-sm8475-common)) | `soc.toml`, `configs/sm8475.config`, `dts/sm8475.dtsi`, `patches/xnu-12377/` | **Auto-fetched** | [`feeds.toml`](feeds.toml) automatically pulls `xNekom` commit `20a30fd` (carries `xnu-12377` patches); `lwhhz/UniXNU-sm8475-common` is kept as the base SoC reference/mirror |
+
+> Published for community continuation; original `Emilelu/*` repositories remain preserved as the `emilelu` remote and fork parent. See [`CREDITS.md`](CREDITS.md) for full provenance.
+
+### 2. Quick start for new contributors
+
+```bash
+# 1. Clone the 3 required repos (the SoC repo is fetched automatically via feeds.toml)
+git clone https://github.com/lwhhz/UniXNU-mondrian.git
+git clone --recurse-submodules https://github.com/lwhhz/UniXNU.git
+git clone --recurse-submodules https://github.com/lwhhz/uefi-mondrian.git
+
+# 2. Switch to the audio WIP branch only if continuing audio bring-up
+# git -C UniXNU-mondrian checkout feat/audio-ios27-wip
+
+# 3. Prepare local-only inputs (no Apple/vendor private binaries are stored in Git):
+#    - iPhone17,2_27.0.1_24A446_Restore.ipsw  (UNIXNU_IPSW=)
+#    - seed/k60-data-seed.dbr                 (generate via scripts/k60-make-data-seed.py)
+#    - scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf (generate via scripts/build-k60-fileset-reference.py)
+#    - ADSP / Wi-Fi firmware from your own K60, plus built NativeAdrenoMetal.bundle and trustcache
+
+# 4. Build on Linux / WSL
+UNIXNU=$PWD/UniXNU \
+UNIXNU_UEFI=$PWD/uefi-mondrian \
+UNIXNU_OUT=$PWD/ios27-out \
+bash UniXNU-mondrian/scripts/build-ios27-linux.sh
+```
+
+> Always use `fastboot boot <boot.img>` (temporary RAM boot) — **never** `fastboot flash`. Keep the tree clean and ensure `scripts/check-aoci-index.py` passes before building.
 
 ## Branches
 
