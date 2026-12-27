@@ -36,6 +36,8 @@ extern const uint64_t k60_adsp_blob_len = 0;
 
 extern int k60_adsp_handoff_publish(void);
 extern void k60_physical_battery_start(void);
+extern void k60_audio_probe27_arm_glink(void);
+extern void k60_audio_probe27_start(void);
 
 static uint8_t *g_adsp_blob_copy;
 static size_t g_adsp_blob_copy_len;
@@ -76,7 +78,9 @@ static void k60_battery27_worker(void *, wait_result_t)
     k60_battery27_free_blob();
     if (pub_rc == 0) {
         IOLog("K60-BAT27: starting physical IOPMPowerSource\n");
+        k60_audio_probe27_arm_glink();
         k60_physical_battery_start();
+        k60_audio_probe27_start();
     } else {
         IOLog("K60-BAT27: ADSP handoff failed rc=%d; battery source not started\n", pub_rc);
     }

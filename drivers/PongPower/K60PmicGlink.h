@@ -2,6 +2,7 @@
 /* Copyright (c) 2026, UniXNU contributors. */
 #ifndef K60_PMIC_GLINK_H
 #define K60_PMIC_GLINK_H
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include "K60BatteryConfig.h"
 #include "K60Smem.h"
@@ -21,6 +22,12 @@ public:
     int poll();
     int send(const uint8_t *, unsigned);
     bool reopen();
+    QcomGlinkChannel *openExtra(const char *name, uint32_t intentSize, uint32_t intentCount, uint8_t *storage,
+                                const QcomGlinkClient *callbacks, void *owner, int openNow);
+    QcomGlinkChannel *findExtra(const char *name);
+    int sendExtra(QcomGlinkChannel *ch, const uint8_t *data, unsigned bytes);
+    const char *unknownNames() const { return native.unknown_names; }
+    uint32_t unknownOpens() const { return native.unknown_opens; }
     bool ready() const { return channel && channel->up && !native.broken; }
     bool alive() const { return opened && !native.broken; }
     uint32_t received() const { return native.rx_messages; }
@@ -40,6 +47,7 @@ private:
     uint32_t remoteStateBytes = 0;
     Client client = {};
     void *context = nullptr;
+    IOLock *ioLock = nullptr;
     uint8_t intents[4 * 256] = {};
     bool opened = false;
     int error = 0;
@@ -54,4 +62,16 @@ private:
     static void channelState(void *, QcomGlinkChannel *, int);
     static void channelReceive(void *, QcomGlinkChannel *, const uint8_t *, uint32_t);
 };
+extern "C" {
+bool k60_glink_shared_alive(void);
+QcomGlinkChannel *k60_glink_open_extra(const char *name, uint32_t intentSize, uint32_t intentCount, uint8_t *storage,
+                                       const QcomGlinkClient *callbacks, void *owner, int openNow);
+QcomGlinkChannel *k60_glink_find_extra(const char *name);
+int k60_glink_send_extra(QcomGlinkChannel *ch, const uint8_t *data, unsigned bytes);
+int k60_glink_poll_shared(void);
+void k60_glink_dump_unknown(void);
+void k60_glink_set_early_audio(const QcomGlinkClient *callbacks, void *owner, uint8_t *storage, uint32_t intentSize, uint32_t intentCount);
+void k60_glink_set_fast_poll(bool fast);
+bool k60_glink_fast_poll(void);
+}
 #endif

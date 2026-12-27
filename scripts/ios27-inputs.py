@@ -293,7 +293,7 @@ def kernel_lines(args) -> list[str]:
 	lines.append(file_line('conf-files-hook', device / 'scripts' / 'k60-conf-files-hook.py'))
 	# Board-owned display/input/battery archives are built from these sources. A
 	# source edit must move the kernel key even when patches/board.toml do not.
-	for directory in ('package/display-abi', 'package/input-abi', 'package/battery-abi',
+	for directory in ('package/display-abi', 'package/input-abi', 'package/battery-abi', 'package/audio-abi',
 	                  'drivers/PongAdreno', 'drivers/PongPower'):
 		lines.append(line(f'board-owned:{directory}',
 			tree_digest(device / directory, ('.c', '.cpp', '.h', '.json', '.S'))))

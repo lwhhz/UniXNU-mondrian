@@ -13,6 +13,15 @@ extern "C" { extern unsigned long gPhysBase, gPhysSize; }
 namespace {
 constexpr uint32_t kSmp2pMagic = 0x504d5324u;
 constexpr uint32_t kIpccSend = 0x0c;
+K60PmicGlink *volatile gSharedGlink = nullptr;
+struct EarlyChannel {
+    QcomGlinkClient callbacks = {};
+    void *owner = nullptr;
+    uint8_t *storage = nullptr;
+    uint32_t intentSize = 0;
+    uint32_t intentCount = 0;
+    bool active = false;
+} gEarlyAudio;
 uint64_t microseconds()
 {
     clock_sec_t seconds; clock_usec_t fraction;
@@ -83,6 +92,12 @@ bool K60PmicGlink::discover()
     const QcomGlinkClient callbacks = {channelState, channelReceive};
     channel = qcom_glink_channel(&native, "PMIC_RTR_ADSP_APPS", 256, 4, intents, &callbacks, this, 1);
     if (!channel) {error = -24; return false;}
+    if (gEarlyAudio.active && gEarlyAudio.storage) {
+        QcomGlinkChannel *ac = qcom_glink_channel(&native, "adsp_apps", gEarlyAudio.intentSize,
+                                                  gEarlyAudio.intentCount, gEarlyAudio.storage,
+                                                  &gEarlyAudio.callbacks, gEarlyAudio.owner, 1);
+        IOLog("K60-AUDIO: pre-registered adsp_apps in discover() -> %s\n", ac ? "OK" : "FAIL");
+    }
     return true;
 }
 bool K60PmicGlink::remoteReady() const
@@ -124,7 +139,10 @@ bool K60PmicGlink::open(const K60BatteryConfig &c, const K60AdspGlinkHandoff &h,
     }
     smem = {smemWindow.va, uint32_t(config.smem_bytes)};
     if (!discover()) {close(); return false;}
+    if (!ioLock) ioLock = IOLockAlloc();
+    if (!ioLock) {error = -26; close(); return false;}
     opened = true;
+    __atomic_store_n(&gSharedGlink, this, __ATOMIC_RELEASE);
     IOLog("K60Battery: adopting authenticated PAS1 GLINK epoch=%llu desc=%x tx=%x/%x rx=%x/%x (no FIFO reset)\n",
         lease.epoch, lease.desc_offset, lease.tx_offset, lease.tx_bytes, lease.rx_offset, lease.rx_bytes);
     return true;
@@ -137,27 +155,138 @@ void K60PmicGlink::revoke(int rc)
 void K60PmicGlink::close()
 {
     /* stop() never touches physical FIFOs or sends a shutdown to PAS1. */
+    K60PmicGlink *expected = this;
+    __atomic_compare_exchange_n(&gSharedGlink, &expected, (K60PmicGlink *)nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    if (ioLock) IOLockLock(ioLock);
     qcom_glink_stop(&native);
     opened = false; channel = nullptr; remoteState = nullptr; remoteStateBytes = 0;
+    if (ioLock) IOLockUnlock(ioLock);
     unmap(ipccWindow); unmap(mutexWindow); unmap(smemWindow);
 }
 int K60PmicGlink::poll()
 {
-    if (!opened || native.broken) return QcomGlinkNotOpen;
-    if (!remoteReady()) {revoke(-27); return QcomGlinkNotOpen;}
-    const int rc = qcom_glink_poll(&native);
-    if (rc < 0) error = rc;
+    if (!opened || !ioLock) return QcomGlinkNotOpen;
+    IOLockLock(ioLock);
+    int rc = QcomGlinkNotOpen;
+    if (opened && !native.broken) {
+        if (!remoteReady()) {revoke(-27); rc = QcomGlinkNotOpen;}
+        else {
+            rc = qcom_glink_poll(&native);
+            if (rc < 0) {
+                error = rc;
+                if (rc == QcomGlinkCorrupt)
+                    IOLog("K60-AUDIO: glink corrupt line=%u cmd=%u p1=0x%x p2=0x%x unknown=[%s]\n",
+                          native.corrupt_line, native.corrupt_cmd, native.corrupt_p1, native.corrupt_p2, native.unknown_names);
+            }
+        }
+    }
+    IOLockUnlock(ioLock);
     return rc;
 }
 int K60PmicGlink::send(const uint8_t *data, unsigned bytes)
 {
-    if (!opened || !channel || !remoteReady()) {revoke(-28); return QcomGlinkNotOpen;}
-    return qcom_glink_send(&native, channel, data, bytes);
+    if (!opened || !ioLock) return QcomGlinkNotOpen;
+    IOLockLock(ioLock);
+    int rc = QcomGlinkNotOpen;
+    if (opened && channel && remoteReady()) rc = qcom_glink_send(&native, channel, data, bytes);
+    else revoke(-28);
+    IOLockUnlock(ioLock);
+    return rc;
 }
 bool K60PmicGlink::reopen()
 {
-    if (!opened || !channel || !remoteReady()) {revoke(-29); return false;}
-    return qcom_glink_reopen(&native, channel) == QcomGlinkOk;
+    if (!opened || !ioLock) return false;
+    IOLockLock(ioLock);
+    bool ok = false;
+    if (opened && channel && remoteReady()) ok = qcom_glink_reopen(&native, channel) == QcomGlinkOk;
+    else revoke(-29);
+    IOLockUnlock(ioLock);
+    return ok;
+}
+QcomGlinkChannel *K60PmicGlink::openExtra(const char *name, uint32_t intentSize, uint32_t intentCount, uint8_t *storage,
+                                          const QcomGlinkClient *callbacks, void *owner, int openNow)
+{
+    if (!opened || !ioLock || !name || !storage || !callbacks) return nullptr;
+    IOLockLock(ioLock);
+    QcomGlinkChannel *ch = nullptr;
+    if (opened && !native.broken && remoteReady())
+        ch = qcom_glink_channel(&native, name, intentSize, intentCount, storage, callbacks, owner, openNow);
+    IOLockUnlock(ioLock);
+    return ch;
+}
+QcomGlinkChannel *K60PmicGlink::findExtra(const char *name)
+{
+    if (!opened || !ioLock || !name) return nullptr;
+    IOLockLock(ioLock);
+    QcomGlinkChannel *found = nullptr;
+    for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i) {
+        if (native.channel[i].used && strncmp(native.channel[i].name, name, QCOM_GLINK_NAME) == 0) {
+            found = &native.channel[i];
+            break;
+        }
+    }
+    IOLockUnlock(ioLock);
+    return found;
+}
+int K60PmicGlink::sendExtra(QcomGlinkChannel *ch, const uint8_t *data, unsigned bytes)
+{
+    if (!opened || !ioLock || !ch) return QcomGlinkNotOpen;
+    IOLockLock(ioLock);
+    int rc = QcomGlinkNotOpen;
+    if (opened && !native.broken && remoteReady()) rc = qcom_glink_send(&native, ch, data, bytes);
+    IOLockUnlock(ioLock);
+    return rc;
+}
+extern "C" bool k60_glink_shared_alive(void)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    return g && g->alive();
+}
+extern "C" QcomGlinkChannel *k60_glink_open_extra(const char *name, uint32_t intentSize, uint32_t intentCount, uint8_t *storage,
+                                                  const QcomGlinkClient *callbacks, void *owner, int openNow)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    return g ? g->openExtra(name, intentSize, intentCount, storage, callbacks, owner, openNow) : nullptr;
+}
+extern "C" QcomGlinkChannel *k60_glink_find_extra(const char *name)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    return g ? g->findExtra(name) : nullptr;
+}
+extern "C" int k60_glink_send_extra(QcomGlinkChannel *ch, const uint8_t *data, unsigned bytes)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    return g ? g->sendExtra(ch, data, bytes) : QcomGlinkNotOpen;
+}
+extern "C" int k60_glink_poll_shared(void)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    return g ? g->poll() : QcomGlinkNotOpen;
+}
+extern "C" void k60_glink_dump_unknown(void)
+{
+    K60PmicGlink *g = __atomic_load_n(&gSharedGlink, __ATOMIC_ACQUIRE);
+    if (!g) return;
+    IOLog("K60-AUDIO: glink unknown_opens=%u names=[%s]\n", g->unknownOpens(), g->unknownNames());
+}
+static volatile uint32_t gFastPoll = 0;
+extern "C" void k60_glink_set_fast_poll(bool fast)
+{
+    __atomic_store_n(&gFastPoll, fast ? 1u : 0u, __ATOMIC_RELEASE);
+}
+extern "C" bool k60_glink_fast_poll(void)
+{
+    return __atomic_load_n(&gFastPoll, __ATOMIC_ACQUIRE) != 0;
+}
+extern "C" void k60_glink_set_early_audio(const QcomGlinkClient *callbacks, void *owner, uint8_t *storage, uint32_t intentSize, uint32_t intentCount)
+{
+    if (!callbacks || !storage || !intentSize || !intentCount) return;
+    gEarlyAudio.callbacks = *callbacks;
+    gEarlyAudio.owner = owner;
+    gEarlyAudio.storage = storage;
+    gEarlyAudio.intentSize = intentSize;
+    gEarlyAudio.intentCount = intentCount;
+    gEarlyAudio.active = true;
 }
 void K60PmicGlink::kick(void *owner)
 {

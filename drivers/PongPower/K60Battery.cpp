@@ -405,7 +405,7 @@ void K60Battery::pollAction(OSObject *owner, IOTimerEventSource *timer)
         self->channelDeadline = milliseconds() + kChannelMs;
         if (!self->transport.reopen()) {self->transport.close(); return;}
     }
-    timer->setTimeoutMS(kPollMs);
+    timer->setTimeoutMS(k60_glink_fast_poll() ? 5u : kPollMs);
 }
 void K60Battery::requestAction(OSObject *owner, IOTimerEventSource *)
 {

@@ -1,0 +1,54 @@
+--- a/bsd/dev/k60_adreno_grant.cpp
++++ b/bsd/dev/k60_adreno_grant.cpp
+@@ -18,5 +18,7 @@
+ {
+ 	IOUserClient *client = OSDynamicCast(IOUserClient, (OSObject *)obj);
+ 	const char *name = client ? client->getMetaClass()->getClassName() : nullptr;
+-	return name && (0 == strcmp(name, "AGXDeviceUserClient") || 0 == strcmp(name, "PongAdrenoUserClient"));
++	return name && (0 == strcmp(name, "AGXDeviceUserClient") ||
++	                0 == strcmp(name, "PongAdrenoUserClient") ||
++	                0 == strcmp(name, "ShengAudioUserClient"));
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -11076,6 +11076,10 @@
+ extern const uint64_t k60_bt_xpc_plist_len __attribute__((weak_import));
+ extern const uint8_t k60_bt_xpc_sig_bin[] __attribute__((weak_import));
+ extern const uint64_t k60_bt_xpc_sig_len __attribute__((weak_import));
++extern const uint8_t k60_audio_hal_bin[] __attribute__((weak_import));
++extern const uint64_t k60_audio_hal_len __attribute__((weak_import));
++extern const uint8_t k60_audio_plist_bin[] __attribute__((weak_import));
++extern const uint64_t k60_audio_plist_len __attribute__((weak_import));
+ 
+ static int
+ k60_step2_write_file(const char *path, const uint8_t *data, uint64_t bytes, int mode, vfs_context_t ctx)
+@@ -11205,4 +11209,29 @@
+ 		    (unsigned long long)k60_bt_xpc_plist_len, b4,
+ 		    (unsigned long long)k60_bt_xpc_sig_len, b5);
+ 	}
++	if (&k60_audio_hal_bin && &k60_audio_hal_len && k60_audio_hal_len > 0 &&
++	    &k60_audio_plist_bin && &k60_audio_plist_len && k60_audio_plist_len > 0) {
++		(void)k60_dataark_mkdir("/private/var/ngpu", "audio-hal", ctx);
++		(void)k60_dataark_mkdir("/private/var/ngpu/audio-hal", "ShengAudio.driver", ctx);
++		int a0 = k60_step2_write_file("/private/var/ngpu/audio-hal/ShengAudio.driver/Info.plist",
++		    k60_audio_plist_bin, k60_audio_plist_len, 0644, ctx);
++		int a1 = k60_step2_write_file("/private/var/ngpu/audio-hal/ShengAudio.driver/ShengAudio",
++		    k60_audio_hal_bin, k60_audio_hal_len, 0755, ctx);
++		printf("K60-AUDIO-HAL: staged plist=%llu(%d) bin=%llu(%d)\n",
++		    (unsigned long long)k60_audio_plist_len, a0,
++		    (unsigned long long)k60_audio_hal_len, a1);
++		if (a0 == 0 && a1 == 0) {
++			static const char hal_source[] = "/private/var/ngpu/audio-hal/ShengAudio.driver";
++			static const char hal_point[] = "/System/Library/Audio/Plug-Ins/HAL/usbaudiodxpc.driver";
++			static volatile int k60_audio_mstage = 0, k60_audio_mstatus = -1;
++			native_gpu_addon_mount(p, scratch, 0x700,
++			    hal_source, sizeof(hal_source),
++			    hal_point, sizeof(hal_point),
++			    "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver",
++			    "/System/Library/Audio/Plug-Ins/HAL/usbaudiodxpc.driver/ShengAudio",
++			    &k60_audio_mstage, &k60_audio_mstatus);
++			printf("K60-AUDIO-HAL: union mount stage=%d status=%d\n",
++			    k60_audio_mstage, k60_audio_mstatus);
++		}
++	}
+ }

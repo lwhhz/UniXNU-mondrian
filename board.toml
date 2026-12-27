@@ -463,6 +463,7 @@ trust_cache_sha256 = [
   "f903aa904be05c69debb484493e7a472f48723074b7e9feabd36d41861d77d4a",
   "ebeb421e6cd43d06f6e76599aeeade23ecea25082895b4929ad998e0608818b4",
   "3c53acce78ae1e5e44fb6969ae42d452ef82997c3681561fa8315489cbda1c68",
+  "3843433e666bac8ddf08879930082f1043264b22aed539439f5aefaa4faf375f",
   "f5d6c9977e875b5033bef15450fc67f2a58f07a308fcb51ed2e4f3533d2c993b",
   "aafde28d6eba853da9a21c1de9437e5e9e00eabaf1ba664fc2cf480e79c73cfe",
   "7ef132f692f4b7130677108517ba47af95047d6d1034dd0b922dd703d53876b3",
@@ -517,6 +518,7 @@ kernel_args = [
   "bluetooth=1", "pong_bt_late=1", "log-bluetooth=2", "k60bt-runtime=1",
   "k60_bt_persist=1",
   "k60_battery=1",
+  "k60_audio_probe=3",
   "pong_wifi=1", "k60_wifi_rsc=2",
 ]
 

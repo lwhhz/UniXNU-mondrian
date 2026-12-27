@@ -14,11 +14,11 @@
 extern "C" {
 #endif
 
-#define QCOM_GLINK_MAX_CHANNELS 1u /* exclusively leased K60 PMIC endpoint */
+#define QCOM_GLINK_MAX_CHANNELS 2u /* PMIC_RTR_ADSP_APPS + adsp_apps (GPR) */
 /* DSP advertises 24 small intents before its larger command buffer.
  * Keep room for that later advertisement (shared transport, not SM8850 MMIO). */
-#define QCOM_GLINK_MAX_REMOTE_INTENTS 48u
-#define QCOM_GLINK_MAX_LOCAL_INTENTS 4u
+#define QCOM_GLINK_MAX_REMOTE_INTENTS 128u
+#define QCOM_GLINK_MAX_LOCAL_INTENTS 20u
 #define QCOM_GLINK_NAME 32u
 #define QCOM_GLINK_FEATURE_INTENT_REUSE 1u
 
@@ -79,6 +79,7 @@ typedef struct {
     uint32_t rx_messages, tx_messages, rx_data, unknown_opens, dropped;
     char last_unknown[QCOM_GLINK_NAME];
     char unknown_names[96];  /* the distinct names of those opens, space separated, as many as fit */
+    uint32_t corrupt_line, corrupt_cmd, corrupt_p1, corrupt_p2;
 } QcomGlink;
 
 /* Adopts FIFOs whose APSS-owned indices are already zero in a new authenticated

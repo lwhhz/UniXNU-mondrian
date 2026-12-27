@@ -252,19 +252,19 @@ static int handle_data(QcomGlink *g, uint16_t cmd, uint32_t rcid, uint32_t liid,
     if (avail < 16) return 0;
     rx_peek(&g->rx, 0, h, 16);
     const uint32_t chunk = le32(h + 8), left = le32(h + 12);
-    if (chunk > g->rx.length - 16) return QcomGlinkCorrupt;
+    if (chunk > g->rx.length - 16) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = rcid; g->corrupt_p2 = chunk; return QcomGlinkCorrupt; }
     if (avail < align8(16 + chunk)) return 0;
     QcomGlinkChannel *c = by_rcid(g, rcid);
     const unsigned index = liid - 1;
     if (!c || !c->up || c->closing) {
         g->dropped++; /* A late response in a quarantined/closed incarnation. */
     } else {
-        if (!liid || index >= c->intent_count || !c->local[index].advertised) return QcomGlinkCorrupt;
+        if (!liid || index >= c->intent_count || !c->local[index].advertised) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = liid; g->corrupt_p2 = c->local[index < c->intent_count ? index : 0].advertised; return QcomGlinkCorrupt; }
         if (c->local[index].busy || (cmd == QCOM_GLINK_TX_DATA && c->local[index].active) ||
             (cmd == QCOM_GLINK_TX_DATA_CONT && (!c->local[index].active ||
-             (uint64_t)chunk + left != c->local[index].remaining))) return QcomGlinkCorrupt;
+             (uint64_t)chunk + left != c->local[index].remaining))) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = liid; g->corrupt_p2 = left; return QcomGlinkCorrupt; }
         const uint32_t fill = cmd == QCOM_GLINK_TX_DATA ? 0 : c->local[index].fill;
-        if ((uint64_t)fill + chunk + left > c->intent_size || (!chunk && left)) return QcomGlinkCorrupt;
+        if ((uint64_t)fill + chunk + left > c->intent_size || (!chunk && left)) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = fill + chunk + left; g->corrupt_p2 = c->intent_size; return QcomGlinkCorrupt; }
         rx_peek(&g->rx, 16, c->storage + (size_t)index * c->intent_size + fill, chunk);
         c->local[index].fill = fill + chunk;
         c->local[index].remaining = left;
@@ -391,7 +391,7 @@ static int receive_one(QcomGlink *g)
         }
         break;
     case QCOM_GLINK_INTENT: {
-        if (param2 > (g->rx.length - 8) / 8) return QcomGlinkCorrupt;
+        if (param2 > (g->rx.length - 8) / 8) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = param1; g->corrupt_p2 = param2; return QcomGlinkCorrupt; }
         const uint32_t bytes = 8 + 8 * param2;
         if (avail < bytes) return 0;
         c = by_rcid(g, param1);
@@ -409,11 +409,11 @@ static int receive_one(QcomGlink *g)
             unsigned slot = QCOM_GLINK_MAX_REMOTE_INTENTS;
             for (unsigned k = 0; k < QCOM_GLINK_MAX_REMOTE_INTENTS; ++k)
                 if (c->remote[k].valid && c->remote[k].id == id) {slot = k; break;}
-            if (slot != QCOM_GLINK_MAX_REMOTE_INTENTS && c->remote[slot].busy) return QcomGlinkCorrupt;
+            if (slot != QCOM_GLINK_MAX_REMOTE_INTENTS && c->remote[slot].busy) { g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = id; g->corrupt_p2 = size; return QcomGlinkCorrupt; }
             if (slot == QCOM_GLINK_MAX_REMOTE_INTENTS)
                 for (unsigned k = 0; k < QCOM_GLINK_MAX_REMOTE_INTENTS; ++k)
                     if (!c->remote[k].valid) {slot = k; break;}
-            if (slot == QCOM_GLINK_MAX_REMOTE_INTENTS) return QcomGlinkCorrupt;
+            if (slot == QCOM_GLINK_MAX_REMOTE_INTENTS) {g->dropped++; continue;}
             c->remote[slot].size = size;
             c->remote[slot].id = id;
             c->remote[slot].valid = 1;
@@ -466,6 +466,7 @@ static int receive_one(QcomGlink *g)
     case QCOM_GLINK_SIGNALS:
         break;
     default:
+        g->corrupt_line = __LINE__; g->corrupt_cmd = cmd; g->corrupt_p1 = param1; g->corrupt_p2 = param2;
         return QcomGlinkCorrupt;
     }
     rx_advance(&g->rx, 8);
