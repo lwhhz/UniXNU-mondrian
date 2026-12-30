@@ -60,7 +60,3 @@ build/
 # AOCI runtime state (baseline, ledger, transactions)
 .aoci/*
 !.aoci/config.json
-
-# Generated / device-specific blobs excluded from public HEAD (regenerate locally)
-/seed/*.dbr
-/scripts/xnu-fileset-reference/mach.release.*

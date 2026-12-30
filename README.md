@@ -10,7 +10,7 @@ Redmi K60（代号 **mondrian**，高通 **SM8475**）的 UniXNU 设备支持仓
 
 - `main` 是 iOS 27 线唯一基线，当前已真机验证至 **`nm-v29-wifi27`**（iOS 27.0.1 / 24A446）：稳定锁屏与桌面、`NativeAdrenoMetalV2` 纯原生 GPU（`AIR → NIR → IR3 → PM4`）+ DPU 直扫、Goodix GT9916R 单指触控、PMIC 物理按键（电源键锁屏/亮屏）、ADSP PAS1 Route A 物理电池电量与充电遥测（`IOPMPowerSource`）、QCA6490 蓝牙（双向发现 / SSP 配对 / Link Key 跨重启持久化）以及 QCA6490 Wi-Fi（`wifid` 实时扫网与联网）。详情见 [`STATUS.md`](docs/engineering/STATUS.md) 的 2026-12-25 当前结论。
 - 音频（iOS 27）：未完成的调试改动已拆至独立分支 **`feat/audio-ios27-wip`**，保持 `main` 停留在已验证的 `nm-v29-wifi27` 基线。离线分析已定位 `VirtualAudio.plugin` 的 `AllowOnlyNull` / `'srzl'` 闸门与原生 `Device_Thunderbolt_Aspen` 路径，供后续开发者继续适配。
-- 公开仓说明：已从当前 `HEAD` 移除生成的 `seed/k60-data-seed.dbr`（可通过 `scripts/k60-make-data-seed.py` 本地重新生成）与 `scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf`（可通过 `scripts/build-k60-fileset-reference.py` 本地重新生成），**不包含任何 Apple IPSW / DMG / 私有密钥**。
+- 跨平台构建说明：`seed/k60-data-seed.dbr`（32 MiB，重新生成需 macOS `hdiutil`/`diskutil`）与 `scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf`（15.5 MiB，重新生成需 macOS Xcode 26.5 `--lto`）已直接随仓库提供，**日常在 Linux / WSL 上构建无需 Mac**。仓库不包含任何 Apple IPSW / DMG / 私有密钥。
 - 感谢 **Emilelu**、**yibiya (sduuub)**、**xNekom**、**Chengdong-Yu**、**XTOM0706**、**Seanding1998**、**Ken-u**、**mzyxsl** 及 **UniXNU** 官方与社区开发者，完整来源与致谢见 [`CREDITS.md`](CREDITS.md) 和 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 - 背光：AppleARMBacklight 最小服务与 iPadOS 27 校准属性已发布；用户目视确认了真正的面板睡眠/唤醒（`0x28→0x10` / `0x11→0x29`）。正常亮度调节仍无效（301 次 `0x51` 全部 `rc=0` 但屏幕不变暗），已暂停；实验提交已回退到 `b886960a`。下一步按项目顺序是触摸（Goodix GT9916R）。
 - `unixnu` 分区已写入 27 三窗口镜像（34,359,738,368 B；OS / SystemOS / Data 四段 `cmp -n` 全部 MATCH）。
@@ -141,11 +141,10 @@ git clone --recurse-submodules https://github.com/lwhhz/uefi-mondrian.git
 # 2. 若要继续调试音频，再切到 WIP 分支
 # git -C UniXNU-mondrian checkout feat/audio-ios27-wip
 
-# 3. 准备仅限本地的输入（仓库不包含 Apple/厂商私有文件）：
+# 3. 准备仅限本地的输入（仓库已内置需 macOS 生成的 seed/k60-data-seed.dbr 与 carried LTO reference，日常 Linux/WSL 构建无需 Mac；不含 Apple/厂商私有文件）：
 #    - iPhone17,2_27.0.1_24A446_Restore.ipsw  (UNIXNU_IPSW=)
-#    - seed/k60-data-seed.dbr                 (scripts/k60-make-data-seed.py 生成)
-#    - scripts/xnu-fileset-reference/mach.release.bcm2837.unstripped.noctf (scripts/build-k60-fileset-reference.py 生成)
 #    - 从自己 K60 提取的 ADSP / Wi-Fi 固件，以及编译好的 NativeAdrenoMetal.bundle 与 trustcache
+#    - （可选，仅需从零重编这两个文件时才要 Mac：k60-make-data-seed.py 与 build-fileset-release-reference.py --lto）
 
 # 4. 在 Linux / WSL 中构建
 UNIXNU=$PWD/UniXNU \
